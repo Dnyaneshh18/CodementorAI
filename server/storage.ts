@@ -1,4 +1,4 @@
-import { type User, type InsertUser, type CodeSubmission, type InsertCodeSubmission, type UserProgress, type InsertUserProgress, type ExecutionHistory, type InsertExecutionHistory, type LearningAnalytics, type InsertLearningAnalytics, type Battle, type InsertBattle, type BattleParticipant, type InsertBattleParticipant, type BattleSubmission, type InsertBattleSubmission } from "@shared/schema";
+import { type User, type InsertUser, type CodeSubmission, type InsertCodeSubmission, type UserProgress, type InsertUserProgress, type ExecutionHistory, type InsertExecutionHistory, type LearningAnalytics, type InsertLearningAnalytics, type Battle, type InsertBattle, type BattleParticipant, type InsertBattleParticipant, type BattleSubmission, type InsertBattleSubmission, type ProblemBankEntry, type InsertProblemBank } from "@shared/schema";
 import { randomUUID } from "crypto";
 import session from "express-session";
 import createMemoryStore from "memorystore";
@@ -43,6 +43,13 @@ export interface IStorage {
   createBattleSubmission(submission: InsertBattleSubmission): Promise<BattleSubmission>;
   getBattleSubmissions(battleId: string): Promise<BattleSubmission[]>;
   updateBattleSubmission(id: string, updates: Partial<BattleSubmission>): Promise<BattleSubmission | undefined>;
+  getUserBattleHistory(userId: string, limit?: number): Promise<Array<{ battle: Battle; participants: Array<BattleParticipant & { username?: string }>; submissions: BattleSubmission[] }>>;
+
+  // Problem Bank Caching methods
+  findCachedProblem(normalizedPrompt: string, excludeBattleProblemIds?: string[]): Promise<ProblemBankEntry | undefined>;
+  searchProblemBank(query: string, limit?: number): Promise<ProblemBankEntry[]>;
+  saveProblemToBank(entry: InsertProblemBank): Promise<ProblemBankEntry | undefined>;
+  incrementProblemUsage(id: string): Promise<void>;
   
   sessionStore: session.Store;
 }
@@ -283,7 +290,8 @@ export class MemStorage implements IStorage {
       createdAt: new Date(),
       startingCode: (battle.startingCode as Record<string, string>) || null,
       testCases: battle.testCases ?? null,
-      optimalSolution: battle.optimalSolution || null
+      optimalSolution: battle.optimalSolution || null,
+      optimalSolutions: battle.optimalSolutions ?? null
     };
     return newBattle;
   }
@@ -332,6 +340,24 @@ export class MemStorage implements IStorage {
   async updateBattleSubmission(id: string, updates: Partial<BattleSubmission>): Promise<BattleSubmission | undefined> {
     return undefined;
   }
+
+  async getUserBattleHistory(userId: string, limit = 30) {
+    return [];
+  }
+
+  async findCachedProblem(normalizedPrompt: string): Promise<ProblemBankEntry | undefined> {
+    return undefined;
+  }
+
+  async searchProblemBank(query: string, limit = 8): Promise<ProblemBankEntry[]> {
+    return [];
+  }
+
+  async saveProblemToBank(entry: InsertProblemBank): Promise<ProblemBankEntry | undefined> {
+    return undefined;
+  }
+
+  async incrementProblemUsage(id: string): Promise<void> {}
 }
 
 // Initialize PostgreSQL storage

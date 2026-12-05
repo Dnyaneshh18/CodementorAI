@@ -32,8 +32,9 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
   const [activeTestTab, setActiveTestTab] = useState<'testcase' | 'result'>('testcase');
   const [selectedCaseIdx, setSelectedCaseIdx] = useState(0);
   const [testRunResult, setTestRunResult] = useState<any | null>(null);
+  const [solutionLang, setSolutionLang] = useState<'cpp' | 'java' | 'python'>('python');
 
-  // Poll for battle updates
+  // Poll as slow fallback (15s); real-time updates arrive over /api/battles-ws
   const { data: battleData, refetch } = useQuery({
     queryKey: ["/api/battles", battleId],
     queryFn: async () => {
@@ -42,8 +43,24 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
       return await res.json();
     },
     enabled: !!battleId,
-    refetchInterval: (view === 'lobby' || view === 'arena' || view === 'results') ? 2000 : false
+    refetchInterval: (view === 'lobby' || view === 'arena' || view === 'results') ? 15000 : false
   });
+
+  // Subscribe to Redis Pub/Sub-backed WebSocket for instant battle updates
+  useEffect(() => {
+    if (!battleId || (view !== 'lobby' && view !== 'arena' && view !== 'results')) return;
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${protocol}//${window.location.host}/api/battles-ws?battleId=${encodeURIComponent(battleId)}`);
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === 'battle:update') {
+          refetch();
+        }
+      } catch {}
+    };
+    return () => ws.close();
+  }, [battleId, view, refetch]);
 
   // Fetch history
   const { data: historyData } = useQuery({
@@ -52,6 +69,18 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
       const res = await apiRequest("GET", "/api/battles/history");
       return await res.json();
     }
+  });
+
+  // Search matching problems across cached problem_bank + 2,807-problem catalog
+  const { data: problemSuggestions } = useQuery<
+    Array<{ id: string; title: string; topic: string; difficulty?: string; shortDescription?: string; cached?: boolean }>
+  >({
+    queryKey: ["/api/problems/search", prompt],
+    queryFn: async () => {
+      const res = await apiRequest("GET", `/api/problems/search?q=${encodeURIComponent(prompt)}`);
+      return await res.json();
+    },
+    enabled: view === 'home' && prompt.trim().length >= 2,
   });
 
   useEffect(() => {
@@ -279,10 +308,41 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
                     <label className="text-sm font-semibold text-muted-foreground mb-1 block">Topic or Prompt</label>
                     <Input 
                       className="bg-background border-border focus:border-red-500 transition-colors"
-                      placeholder="e.g. Find the shortest path in a maze..." 
+                      placeholder="e.g. Two Sum, Two Sum II, Shortest Path..." 
                       value={prompt}
                       onChange={e => setPrompt(e.target.value)}
                     />
+                    {problemSuggestions && problemSuggestions.length > 0 && (
+                      <div className="mt-1.5 bg-background border border-border rounded-md divide-y divide-border/60 max-h-48 overflow-y-auto">
+                        {problemSuggestions.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setPrompt(item.title)}
+                            className="w-full px-3 py-2 text-left text-xs hover:bg-muted/60 transition-colors space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-foreground truncate">{item.title}</span>
+                              <div className="flex items-center gap-1.5 flex-shrink-0">
+                                {item.cached && (
+                                  <Badge variant="secondary" className="text-[10px] bg-emerald-500/15 text-emerald-400 border-emerald-500/30">
+                                    Instant
+                                  </Badge>
+                                )}
+                                <Badge variant="outline" className="text-[10px] uppercase">
+                                  {item.difficulty || item.topic}
+                                </Badge>
+                              </div>
+                            </div>
+                            {item.shortDescription && (
+                              <p className="text-[11px] text-muted-foreground truncate">
+                                {item.shortDescription}
+                              </p>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   
                   <div>
@@ -749,23 +809,50 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
                   </div>
                 );
               })}
-              {battleData?.battle?.optimalSolution && (
-                <div className="mt-12 bg-card p-8 rounded-xl border border-primary/30 text-left shadow-[0_0_30px_rgba(59,130,246,0.15)] relative overflow-hidden">
-                  <div className="absolute -top-10 -right-10 p-4 opacity-5 pointer-events-none">
-                    <Trophy className="w-64 h-64" />
+              {(battleData?.battle?.optimalSolutions || battleData?.battle?.optimalSolution) && (() => {
+                const sols: Record<string, string> = battleData?.battle?.optimalSolutions || {};
+                const availableLangs = (['cpp', 'java', 'python'] as const).filter((k) => Boolean(sols[k]));
+                const activeLang = availableLangs.includes(solutionLang)
+                  ? solutionLang
+                  : (availableLangs[0] || 'python');
+                const displayedCode =
+                  availableLangs.length > 0 ? sols[activeLang] : battleData.battle.optimalSolution;
+
+                return (
+                  <div className="mt-12 bg-card p-8 rounded-xl border border-primary/30 text-left shadow-[0_0_30px_rgba(59,130,246,0.15)] relative overflow-hidden">
+                    <div className="absolute -top-10 -right-10 p-4 opacity-5 pointer-events-none">
+                      <Trophy className="w-64 h-64" />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-4 mb-4 relative z-10">
+                      <h2 className="text-2xl font-bold flex items-center gap-3 text-primary">
+                        <Trophy className="w-7 h-7 text-yellow-500" />
+                        Optimal Solution
+                      </h2>
+                      {availableLangs.length > 0 && (
+                        <div className="flex items-center gap-2">
+                          {availableLangs.map((langKey) => (
+                            <Button
+                              key={langKey}
+                              type="button"
+                              size="sm"
+                              variant={activeLang === langKey ? "default" : "outline"}
+                              onClick={() => setSolutionLang(langKey)}
+                            >
+                              {langKey === 'cpp' ? 'C++' : langKey === 'java' ? 'Java' : 'Python'}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <p className="text-muted-foreground mb-6 relative z-10 text-lg">
+                      Review the reference optimal implementation{availableLangs.length > 1 ? 's across languages' : ''} for this problem.
+                    </p>
+                    <div className="bg-black/80 p-6 rounded-lg text-sm font-mono overflow-x-auto border border-white/10 relative z-10 shadow-inner">
+                      <pre className="text-green-400 leading-relaxed">{displayedCode}</pre>
+                    </div>
                   </div>
-                  <h2 className="text-2xl font-bold flex items-center gap-3 mb-4 text-primary relative z-10">
-                    <Trophy className="w-7 h-7 text-yellow-500" />
-                    Optimal Solution (AI Generated)
-                  </h2>
-                  <p className="text-muted-foreground mb-6 relative z-10 text-lg">
-                    Review the most efficient approach to solve this problem for your learning and reference.
-                  </p>
-                  <div className="bg-black/80 p-6 rounded-lg text-sm font-mono overflow-x-auto border border-white/10 relative z-10 shadow-inner">
-                    <pre className="text-green-400 leading-relaxed">{battleData.battle.optimalSolution}</pre>
-                  </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           )}
 

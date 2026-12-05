@@ -1,11 +1,12 @@
 import { IStorage } from "./storage";
-import { User, InsertUser, CodeSubmission, InsertCodeSubmission, UserProgress, InsertUserProgress, ExecutionHistory, InsertExecutionHistory, LearningAnalytics, InsertLearningAnalytics, Battle, InsertBattle, BattleParticipant, InsertBattleParticipant, BattleSubmission, InsertBattleSubmission } from "@shared/schema";
-import { db } from "./db";
-import { users, codeSubmissions, executionHistory, userProgress, learningAnalytics, battles, battleParticipants, battleSubmissions } from "@shared/schema";
-import { eq, desc, and, gte } from "drizzle-orm";
+import { User, InsertUser, CodeSubmission, InsertCodeSubmission, UserProgress, InsertUserProgress, ExecutionHistory, InsertExecutionHistory, LearningAnalytics, InsertLearningAnalytics, Battle, InsertBattle, BattleParticipant, InsertBattleParticipant, BattleSubmission, InsertBattleSubmission, ProblemBankEntry, InsertProblemBank } from "@shared/schema";
+import { db, readDb } from "./db";
+import { users, codeSubmissions, executionHistory, userProgress, learningAnalytics, battles, battleParticipants, battleSubmissions, problemBank } from "@shared/schema";
+import { eq, desc, and, gte, ilike, inArray, sql } from "drizzle-orm";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
 import pg from "pg";
+import { getRedisClient } from "./redis";
 
 const PostgresqlStore = connectPg(session);
 
@@ -15,18 +16,40 @@ export class DatabaseStorage implements IStorage {
   constructor() {
     const pool = new pg.Pool({
       connectionString: process.env.DATABASE_URL,
+      max: Math.max(2, parseInt(process.env.PG_POOL_MAX || "20", 10)),
     });
 
-    // Ensure optional battle test-case columns exist on existing databases
+    // Ensure scaling columns, problem_bank table, and indexes exist
     pool.query(`
       ALTER TABLE battles ADD COLUMN IF NOT EXISTS test_cases json DEFAULT NULL;
+      ALTER TABLE battles ADD COLUMN IF NOT EXISTS optimal_solutions json DEFAULT NULL;
       ALTER TABLE battle_submissions ADD COLUMN IF NOT EXISTS test_results json DEFAULT NULL;
-    `).catch((err) => console.warn("Failed to ensure battle test columns:", err.message));
+      CREATE TABLE IF NOT EXISTS problem_bank (
+        id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        normalized_prompt text NOT NULL,
+        topic text NOT NULL DEFAULT 'general',
+        difficulty varchar NOT NULL DEFAULT 'medium',
+        title text NOT NULL UNIQUE,
+        problem text NOT NULL,
+        starting_code json DEFAULT '{}'::json,
+        test_cases json NOT NULL,
+        optimal_solution text,
+        solutions json DEFAULT '{}'::json,
+        usage_count integer NOT NULL DEFAULT 0,
+        created_at timestamp NOT NULL DEFAULT now()
+      );
+      ALTER TABLE problem_bank ADD COLUMN IF NOT EXISTS solutions json DEFAULT '{}'::json;
+      CREATE INDEX IF NOT EXISTS idx_problem_bank_prompt ON problem_bank (normalized_prompt);
+      CREATE INDEX IF NOT EXISTS idx_exec_history_user_created ON execution_history (user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_battles_creator_created ON battles (creator_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_battle_participants_user ON battle_participants (user_id, battle_id);
+      CREATE INDEX IF NOT EXISTS idx_battle_submissions_battle ON battle_submissions (battle_id, rank);
+    `).catch((err) => console.warn("Failed to ensure scaling schema:", err.message));
     
     this.sessionStore = new PostgresqlStore({
       pool,
       createTableIfMissing: true,
-      pruneSessionInterval: 60 * 24, // 24 hours
+      pruneSessionInterval: 60 * 24,
     });
   }
 
@@ -71,16 +94,19 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getCodeSubmissionsByUser(userId: string): Promise<CodeSubmission[]> {
-    return await db.select().from(codeSubmissions).where(eq(codeSubmissions.userId, userId));
+    return await readDb.select().from(codeSubmissions)
+      .where(eq(codeSubmissions.userId, userId))
+      .orderBy(desc(codeSubmissions.createdAt))
+      .limit(50);
   }
 
   async getCodeSubmission(id: string): Promise<CodeSubmission | undefined> {
-    const [submission] = await db.select().from(codeSubmissions).where(eq(codeSubmissions.id, id));
+    const [submission] = await readDb.select().from(codeSubmissions).where(eq(codeSubmissions.id, id));
     return submission;
   }
 
   async getUserProgress(userId: string): Promise<UserProgress | undefined> {
-    const [progress] = await db.select().from(userProgress).where(eq(userProgress.userId, userId));
+    const [progress] = await readDb.select().from(userProgress).where(eq(userProgress.userId, userId));
     return progress;
   }
 
@@ -100,14 +126,14 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getExecutionHistoryByUser(userId: string, limit: number = 50): Promise<ExecutionHistory[]> {
-    return await db.select().from(executionHistory)
+    return await readDb.select().from(executionHistory)
       .where(eq(executionHistory.userId, userId))
       .orderBy(desc(executionHistory.createdAt))
-      .limit(limit);
+      .limit(Math.min(limit, 100));
   }
 
   async getExecutionHistory(id: string): Promise<ExecutionHistory | undefined> {
-    const [history] = await db.select().from(executionHistory).where(eq(executionHistory.id, id));
+    const [history] = await readDb.select().from(executionHistory).where(eq(executionHistory.id, id));
     return history;
   }
 
@@ -125,21 +151,18 @@ export class DatabaseStorage implements IStorage {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - days);
     
-    return await db.select().from(learningAnalytics)
+    return await readDb.select().from(learningAnalytics)
       .where(
         and(
           eq(learningAnalytics.userId, userId),
           gte(learningAnalytics.date, cutoffDate)
         )
       )
-      .orderBy(desc(learningAnalytics.date));
+      .orderBy(desc(learningAnalytics.date))
+      .limit(200);
   }
 
   async updateLearningAnalytics(userId: string, language: string, data: Partial<LearningAnalytics>): Promise<LearningAnalytics> {
-    // For simplicity, we create a new one instead of trying to find the one for "today"
-    // (since in Drizzle finding by date string is tricky without raw sql).
-    // The previous mongodb code did find/update for "today".
-    
     const [result] = await db.insert(learningAnalytics).values({
       userId,
       language,
@@ -160,7 +183,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getBattle(id: string): Promise<Battle | undefined> {
-    const [result] = await db.select().from(battles).where(eq(battles.id, id));
+    const [result] = await readDb.select().from(battles).where(eq(battles.id, id));
     return result;
   }
 
@@ -170,17 +193,18 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getBattles(): Promise<Battle[]> {
-    return await db.select().from(battles).orderBy(desc(battles.createdAt));
+    return await readDb.select().from(battles).orderBy(desc(battles.createdAt)).limit(50);
   }
 
   async getUserBattles(userId: string): Promise<Battle[]> {
-    const userBattles = await db.select({
+    const userBattles = await readDb.select({
       battle: battles
     })
     .from(battles)
     .innerJoin(battleParticipants, eq(battles.id, battleParticipants.battleId))
     .where(eq(battleParticipants.userId, userId))
-    .orderBy(desc(battles.createdAt));
+    .orderBy(desc(battles.createdAt))
+    .limit(30);
     
     return userBattles.map(row => row.battle);
   }
@@ -191,7 +215,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getBattleParticipants(battleId: string): Promise<BattleParticipant[]> {
-    return await db.select().from(battleParticipants).where(eq(battleParticipants.battleId, battleId));
+    return await readDb.select().from(battleParticipants).where(eq(battleParticipants.battleId, battleId));
   }
 
   async createBattleSubmission(submission: InsertBattleSubmission): Promise<BattleSubmission> {
@@ -200,11 +224,155 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getBattleSubmissions(battleId: string): Promise<BattleSubmission[]> {
-    return await db.select().from(battleSubmissions).where(eq(battleSubmissions.battleId, battleId));
+    return await readDb.select().from(battleSubmissions).where(eq(battleSubmissions.battleId, battleId));
   }
 
   async updateBattleSubmission(id: string, updates: Partial<BattleSubmission>): Promise<BattleSubmission | undefined> {
     const [result] = await db.update(battleSubmissions).set(updates).where(eq(battleSubmissions.id, id)).returning();
     return result;
+  }
+
+  // Batched battle history query (avoids N+1 queries at scale)
+  async getUserBattleHistory(userId: string, limit: number = 30) {
+    const battleRows = await this.getUserBattles(userId);
+    const sliced = battleRows.slice(0, limit);
+    if (sliced.length === 0) return [];
+
+    const battleIds = sliced.map((b) => b.id);
+    const [allParticipants, allSubmissions] = await Promise.all([
+      readDb.select().from(battleParticipants).where(inArray(battleParticipants.battleId, battleIds)),
+      readDb.select().from(battleSubmissions).where(inArray(battleSubmissions.battleId, battleIds)),
+    ]);
+
+    const userIds = Array.from(new Set(allParticipants.map((p) => p.userId)));
+    const userRows = userIds.length > 0
+      ? await readDb.select({ id: users.id, username: users.username }).from(users).where(inArray(users.id, userIds))
+      : [];
+    const usernameMap = new Map(userRows.map((u) => [u.id, u.username]));
+
+    return sliced.map((b) => ({
+      battle: b,
+      participants: allParticipants
+        .filter((p) => p.battleId === b.id)
+        .map((p) => ({ ...p, username: usernameMap.get(p.userId) })),
+      submissions: allSubmissions.filter((s) => s.battleId === b.id),
+    }));
+  }
+
+  // Problem Bank Caching (Exact title match first, then all-token / topic match)
+  async findCachedProblem(normalizedPrompt: string): Promise<ProblemBankEntry | undefined> {
+    if (!normalizedPrompt) return undefined;
+
+    const redis = getRedisClient();
+    const cacheKey = `pbank:v2:${normalizedPrompt}`;
+    if (redis && redis.status === "ready") {
+      try {
+        const cached = await redis.get(cacheKey);
+        if (cached) return JSON.parse(cached) as ProblemBankEntry;
+      } catch {}
+    }
+
+    // 1. Exact title/prompt match (e.g. "two sum" -> "Two Sum", NOT "Two Sum BSTs")
+    const [exact] = await readDb
+      .select()
+      .from(problemBank)
+      .where(eq(problemBank.normalizedPrompt, normalizedPrompt))
+      .limit(1);
+
+    if (exact) {
+      if (redis && redis.status === "ready") {
+        redis.set(cacheKey, JSON.stringify(exact), "EX", 3600).catch(() => {});
+      }
+      return exact;
+    }
+
+    // 2. All-token match (e.g. "two sum sorted" matches "Two Sum II - Input Array Is Sorted")
+    const tokens = normalizedPrompt.split(" ").filter((t) => t.length >= 2);
+    if (tokens.length > 0) {
+      const tokenConditions = tokens.map((t) => ilike(problemBank.normalizedPrompt, `%${t}%`));
+      const [closestTitle] = await readDb
+        .select()
+        .from(problemBank)
+        .where(and(...tokenConditions))
+        .orderBy(sql`length(${problemBank.normalizedPrompt}) asc`, problemBank.usageCount)
+        .limit(1);
+
+      if (closestTitle) {
+        if (redis && redis.status === "ready") {
+          redis.set(cacheKey, JSON.stringify(closestTitle), "EX", 3600).catch(() => {});
+        }
+        return closestTitle;
+      }
+    }
+
+    // 3. Topic match (e.g. "binary trees", "dynamic programming") rotating least-used problems
+    if (normalizedPrompt.length >= 3) {
+      const [byTopic] = await readDb
+        .select()
+        .from(problemBank)
+        .where(ilike(problemBank.topic, `%${normalizedPrompt}%`))
+        .orderBy(problemBank.usageCount)
+        .limit(1);
+
+      if (byTopic) {
+        return byTopic;
+      }
+    }
+
+    return undefined;
+  }
+
+  async searchProblemBank(query: string, limit: number = 8): Promise<ProblemBankEntry[]> {
+    const clean = query.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+    if (!clean) {
+      return await readDb
+        .select()
+        .from(problemBank)
+        .orderBy(desc(problemBank.usageCount))
+        .limit(limit);
+    }
+
+    const tokens = clean.split(" ").filter((t) => t.length >= 1);
+    const conditions = tokens.map((t) => ilike(problemBank.normalizedPrompt, `%${t}%`));
+
+    return await readDb
+      .select()
+      .from(problemBank)
+      .where(and(...conditions))
+      .orderBy(
+        sql`CASE WHEN ${problemBank.normalizedPrompt} = ${clean} THEN 0 ELSE 1 END`,
+        sql`length(${problemBank.normalizedPrompt}) asc`
+      )
+      .limit(limit);
+  }
+
+  async saveProblemToBank(entry: InsertProblemBank): Promise<ProblemBankEntry | undefined> {
+    try {
+      const [inserted] = await db
+        .insert(problemBank)
+        .values(entry as any)
+        .onConflictDoNothing({ target: problemBank.title })
+        .returning();
+
+      const result = inserted || (
+        await readDb.select().from(problemBank).where(eq(problemBank.title, entry.title)).limit(1)
+      )[0];
+
+      const redis = getRedisClient();
+      if (result && redis && redis.status === "ready") {
+        redis.set(`pbank:${entry.normalizedPrompt}`, JSON.stringify(result), "EX", 3600).catch(() => {});
+      }
+      return result;
+    } catch (err: any) {
+      console.warn("[ProblemBank] Failed to cache problem:", err.message);
+      return undefined;
+    }
+  }
+
+  async incrementProblemUsage(id: string): Promise<void> {
+    db.update(problemBank)
+      .set({ usageCount: sql`${problemBank.usageCount} + 1` })
+      .where(eq(problemBank.id, id))
+      .catch(() => {});
   }
 }

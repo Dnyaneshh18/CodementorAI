@@ -37,3 +37,4 @@ Thumbs.db
 .idea/
 vite.config.ts.*
 *.tar.gz
+API_KEYS_FALLBACK.md

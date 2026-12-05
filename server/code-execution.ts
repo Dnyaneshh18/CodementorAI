@@ -28,6 +28,14 @@ export class CodeExecutionService {
   async executeCode(code: string, language: string, stdin?: string): Promise<ExecutionResult> {
     const startTime = Date.now();
     const id = randomUUID();
+    const backend = (process.env.EXECUTION_BACKEND || "local").toLowerCase();
+
+    if (backend === "judge0" && process.env.JUDGE0_URL) {
+      return await this.executeViaJudge0(code, language, stdin, startTime);
+    }
+    if (backend === "docker") {
+      return await this.executeViaDocker(code, language, id, stdin, startTime);
+    }
     
     try {
       switch (language.toLowerCase()) {
@@ -58,6 +66,127 @@ export class CodeExecutionService {
         executionTime: Date.now() - startTime
       };
     }
+  }
+
+  private async executeViaJudge0(
+    code: string,
+    language: string,
+    stdin: string | undefined,
+    startTime: number
+  ): Promise<ExecutionResult> {
+    const langMap: Record<string, number> = {
+      c: 50,
+      cpp: 54,
+      "c++": 54,
+      java: 62,
+      javascript: 63,
+      js: 63,
+      python: 71,
+      py: 71,
+      typescript: 74,
+      ts: 74,
+    };
+    const languageId = langMap[language.toLowerCase()];
+    if (!languageId) {
+      throw new Error(`Unsupported Judge0 language: ${language}`);
+    }
+
+    const baseUrl = process.env.JUDGE0_URL!.replace(/\/$/, "");
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (process.env.JUDGE0_API_KEY) {
+      headers["X-Auth-Token"] = process.env.JUDGE0_API_KEY;
+    }
+
+    const res = await fetch(`${baseUrl}/submissions?base64_encoded=false&wait=true`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        source_code: code,
+        language_id: languageId,
+        stdin: stdin || "",
+        cpu_time_limit: 5,
+        wall_time_limit: 15,
+        memory_limit: 262144, // 256 MB
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`Judge0 request failed (${res.status}): ${await res.text()}`);
+    }
+
+    const data: any = await res.json();
+    const statusId = data.status?.id ?? 3;
+    const isSuccess = statusId === 3;
+    const errOut = [data.compile_output, data.stderr, !isSuccess ? data.status?.description : ""]
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+
+    return {
+      output: (data.stdout || "").trim(),
+      error: errOut,
+      exitCode: isSuccess ? 0 : 1,
+      executionTime: data.time ? Math.round(parseFloat(data.time) * 1000) : Date.now() - startTime,
+      memoryUsage: data.memory ?? undefined,
+    };
+  }
+
+  private async executeViaDocker(
+    code: string,
+    language: string,
+    id: string,
+    stdin: string | undefined,
+    startTime: number
+  ): Promise<ExecutionResult> {
+    const imageMap: Record<string, { image: string; ext: string; cmd: (f: string) => string }> = {
+      javascript: { image: "node:20-alpine", ext: "js", cmd: (f) => `node /work/${f}` },
+      js: { image: "node:20-alpine", ext: "js", cmd: (f) => `node /work/${f}` },
+      python: { image: "python:3.12-alpine", ext: "py", cmd: (f) => `python3 /work/${f}` },
+      py: { image: "python:3.12-alpine", ext: "py", cmd: (f) => `python3 /work/${f}` },
+      cpp: { image: "gcc:13", ext: "cpp", cmd: (f) => `g++ -O2 /work/${f} -o /tmp/a.out && /tmp/a.out` },
+      "c++": { image: "gcc:13", ext: "cpp", cmd: (f) => `g++ -O2 /work/${f} -o /tmp/a.out && /tmp/a.out` },
+      c: { image: "gcc:13", ext: "c", cmd: (f) => `gcc -O2 /work/${f} -o /tmp/a.out && /tmp/a.out` },
+      java: { image: "eclipse-temurin:17-jdk-alpine", ext: "java", cmd: (f) => `cp /work/${f} /tmp/Main.java && javac /tmp/Main.java && java -cp /tmp Main` },
+      typescript: { image: "node:20-alpine", ext: "js", cmd: (f) => `node /work/${f}` },
+      ts: { image: "node:20-alpine", ext: "js", cmd: (f) => `node /work/${f}` },
+    };
+
+    const langKey = language.toLowerCase();
+    const spec = imageMap[langKey];
+    if (!spec) throw new Error(`Unsupported Docker language: ${language}`);
+
+    let payloadCode = code;
+    if (langKey === "typescript" || langKey === "ts") {
+      const transpiled = await esbuild.transform(code, { loader: "ts", format: "cjs" });
+      payloadCode = transpiled.code;
+    }
+
+    const filename = `${id}.${spec.ext}`;
+    const hostFile = join(this.tempDir, filename);
+    writeFileSync(hostFile, payloadCode);
+
+    const dockerArgs = [
+      "run",
+      "--rm",
+      "-i",
+      "--network=none",
+      "--cpus=0.5",
+      "--memory=256m",
+      "--pids-limit=64",
+      "--read-only",
+      "--tmpfs",
+      "/tmp:rw,exec,size=64m",
+      "-v",
+      `${this.tempDir}:/work:ro`,
+      spec.image,
+      "sh",
+      "-c",
+      spec.cmd(filename),
+    ];
+
+    const result = await this.runCommand("docker", dockerArgs, id, stdin);
+    this.cleanup(hostFile);
+    return { ...result, executionTime: Date.now() - startTime };
   }
 
   private async executeJavaScript(code: string, id: string, stdin?: string): Promise<ExecutionResult> {

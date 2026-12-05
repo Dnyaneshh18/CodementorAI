@@ -7,6 +7,7 @@ import { promisify } from "util";
 import { storagePromise } from "./storage";
 import { User as SelectUser } from "@shared/schema";
 import { z } from "zod";
+import { createRateLimiter } from "./rate-limit";
 
 declare global {
   namespace Express {
@@ -85,7 +86,15 @@ export async function setupAuth(app: Express) {
     }
   });
 
-  app.post("/api/register", async (req, res, next) => {
+  const authLimiter = createRateLimiter({
+    keyPrefix: "auth",
+    windowSeconds: 60,
+    maxRequests: 20,
+    keyBy: "ip",
+    message: "Too many authentication attempts. Please wait a minute.",
+  });
+
+  app.post("/api/register", authLimiter, async (req, res, next) => {
     try {
       const storage = await storagePromise;
       const { username, email, password } = registerSchema.parse(req.body);
@@ -118,7 +127,7 @@ export async function setupAuth(app: Express) {
     }
   });
 
-  app.post("/api/login", (req, res, next) => {
+  app.post("/api/login", authLimiter, (req, res, next) => {
     try {
       loginSchema.parse(req.body);
       

@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codementor-api
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app: codementor-api
+  template:
+    metadata:
+      labels:
+        app: codementor-api
+    spec:
+      containers:
+        - name: api
+          image: codementor/api:latest
+          ports:
+            - containerPort: 5000
+          envFrom:
+            - secretRef:
+                name: codementor-env
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: codementor-api-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: codementor-api
+  minReplicas: 4
+  maxReplicas: 40
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codementor-exec-worker
+spec:
+  replicas: 6
+  selector:
+    matchLabels:
+      app: codementor-exec-worker
+  template:
+    metadata:
+      labels:
+        app: codementor-exec-worker
+    spec:
+      # Use gVisor / Kata / Firecracker runtimeClassName in multi-region clusters
+      # runtimeClassName: gvisor
+      containers:
+        - name: worker
+          image: codementor/worker:latest
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+          envFrom:
+            - secretRef:
+                name: codementor-env
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: codementor-exec-worker-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: codementor-exec-worker
+  minReplicas: 6
+  maxReplicas: 100
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60

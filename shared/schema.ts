@@ -106,6 +106,21 @@ export interface BattleSubmissionTestSummary {
   results: BattleTestCaseResult[];
 }
 
+export const problemBank = pgTable("problem_bank", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  normalizedPrompt: text("normalized_prompt").notNull(),
+  topic: text("topic").notNull().default("general"),
+  difficulty: varchar("difficulty").notNull().default("medium"),
+  title: text("title").notNull().unique(),
+  problem: text("problem").notNull(),
+  startingCode: json("starting_code").$type<Record<string, string>>().default({}),
+  testCases: json("test_cases").$type<BattleTestSuite>().notNull(),
+  optimalSolution: text("optimal_solution"),
+  solutions: json("solutions").$type<Record<string, string>>().default({}),
+  usageCount: integer("usage_count").notNull().default(0),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
 export const battles = pgTable("battles", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   creatorId: varchar("creator_id").notNull().references(() => users.id),
@@ -117,6 +132,7 @@ export const battles = pgTable("battles", {
   durationMinutes: integer("duration_minutes").notNull().default(30),
   status: varchar("status").notNull().default("waiting"), // waiting, active, evaluating, finished
   optimalSolution: text("optimal_solution"),
+  optimalSolutions: json("optimal_solutions").$type<Record<string, string> | null>().default(null),
   startedAt: timestamp("started_at"),
   endedAt: timestamp("ended_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -184,6 +200,15 @@ export const insertBattleSubmissionSchema = createInsertSchema(battleSubmissions
   id: true,
   submittedAt: true,
 });
+
+export const insertProblemBankSchema = createInsertSchema(problemBank).omit({
+  id: true,
+  createdAt: true,
+  usageCount: true,
+});
+
+export type InsertProblemBank = z.infer<typeof insertProblemBankSchema>;
+export type ProblemBankEntry = typeof problemBank.$inferSelect;
 
 export type InsertUser = z.infer<typeof insertUserSchema>;
 export type User = typeof users.$inferSelect;

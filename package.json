@@ -8,7 +8,10 @@
     "build": "vite build && esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist",
     "start": "cross-env NODE_ENV=production node dist/index.js",
     "check": "tsc",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "seed:problems": "tsx scripts/seed-problems.ts",
+    "import:pdf": "tsx scripts/import-pdf-problems.ts",
+    "worker": "cross-env NODE_ENV=production tsx server/worker.ts"
   },
   "dependencies": {
     "@google/genai": "^1.22.0",
@@ -62,6 +65,7 @@
     "framer-motion": "^11.13.1",
     "groq-sdk": "^1.6.0",
     "input-otp": "^1.4.2",
+    "ioredis": "^6.1.1",
     "lucide-react": "^0.453.0",
     "memorystore": "^1.6.7",
     "monaco-editor": "^0.52.2",

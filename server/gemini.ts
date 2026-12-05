@@ -1,14 +1,12 @@
 import "dotenv/config";
 import Groq from "groq-sdk";
+import { GoogleGenAI } from "@google/genai";
+import { enqueueAiTask } from "./ai-queue";
 
-function getGroqClient(): { client: Groq; model: string } {
+function getGroqClient(): { client: Groq; model: string } | null {
   const apiKey = process.env.GROQ_API_KEY || "";
   const model = process.env.GROQ_MODEL || "qwen/qwen3.8-27b";
-
-  if (!apiKey) {
-    throw new Error("Groq API key is not configured. Set GROQ_API_KEY in your environment for AI features.");
-  }
-
+  if (!apiKey) return null;
   return { client: new Groq({ apiKey }), model };
 }
 
@@ -63,23 +61,91 @@ function parseJsonPayload<T>(text: string): T {
   }
 }
 
-async function callGroqWithRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
+async function callWithBackoff<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await fn();
     } catch (error: any) {
-      const isRateLimit = error?.status === 429 || error?.message?.includes("Rate limit");
-      if (isRateLimit && attempt < maxRetries) {
-        const match = error?.message?.match(/try again in ([0-9.]+)s/i);
-        const waitSec = match ? Math.min(Math.ceil(parseFloat(match[1])), 5) : 3;
-        console.warn(`[Groq] Rate limit hit. Waiting ${waitSec}s before retrying (attempt ${attempt + 1}/${maxRetries})...`);
-        await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
+      const isTransient =
+        error?.status === 429 ||
+        error?.status >= 500 ||
+        /rate limit|timeout|overloaded/i.test(String(error?.message || ""));
+
+      if (isTransient && attempt < maxRetries) {
+        const match = String(error?.message || "").match(/try again in ([0-9.]+)s/i);
+        const baseSec = match ? Math.min(Math.ceil(parseFloat(match[1])), 8) : Math.pow(2, attempt + 1);
+        const jitterMs = Math.floor(Math.random() * 500);
+        const waitMs = baseSec * 1000 + jitterMs;
+        console.warn(`[AI] Transient error (${error?.status || "err"}). Retrying in ${waitMs}ms (${attempt + 1}/${maxRetries})...`);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
         continue;
       }
       throw error;
     }
   }
-  throw new Error("Groq API request failed.");
+  throw new Error("AI API request failed.");
+}
+
+async function callGeminiProvider<T>(
+  prompt: string,
+  systemPrompt: string,
+  maxTokens: number,
+  temperature: number
+): Promise<T> {
+  const apiKey = process.env.GEMINI_API_KEY || "";
+  if (!apiKey) throw new Error("GEMINI_API_KEY not configured");
+
+  const ai = new GoogleGenAI({ apiKey });
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const response = await ai.models.generateContent({
+    model,
+    contents: `${systemPrompt}\n\n${prompt}`,
+    config: {
+      temperature,
+      maxOutputTokens: maxTokens,
+      responseMimeType: "application/json",
+    },
+  });
+
+  const text = response.text || "{}";
+  return parseJsonPayload<T>(text);
+}
+
+async function callOpenAICompatibleFallback<T>(
+  prompt: string,
+  systemPrompt: string,
+  maxTokens: number,
+  temperature: number
+): Promise<T> {
+  const baseUrl = (process.env.FALLBACK_AI_BASE_URL || "").replace(/\/$/, "");
+  const apiKey = process.env.FALLBACK_AI_API_KEY || "";
+  const model = process.env.FALLBACK_AI_MODEL || "Qwen/Qwen2.5-Coder-7B-Instruct";
+  if (!baseUrl) throw new Error("FALLBACK_AI_BASE_URL not configured");
+
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model,
+      temperature,
+      max_tokens: maxTokens,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: prompt },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Fallback AI endpoint error (${res.status}): ${await res.text()}`);
+  }
+  const data: any = await res.json();
+  const text = data?.choices?.[0]?.message?.content || "{}";
+  return parseJsonPayload<T>(text);
 }
 
 async function generateJsonResponse<T>(
@@ -88,22 +154,65 @@ async function generateJsonResponse<T>(
   maxTokens = 1500,
   temperature = 0.2
 ): Promise<T> {
-  const { client, model } = getGroqClient();
+  return await enqueueAiTask(async () => {
+    const errors: string[] = [];
 
-  return await callGroqWithRetry(async () => {
-    const chatCompletion = await client.chat.completions.create({
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: prompt },
-      ],
-      model,
-      temperature,
-      max_tokens: maxTokens,
-      response_format: { type: "json_object" },
-    });
+    // 1. Primary provider: Groq
+    const groq = getGroqClient();
+    if (groq) {
+      try {
+        return await callWithBackoff(async () => {
+          const chatCompletion = await groq.client.chat.completions.create({
+            messages: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: prompt },
+            ],
+            model: groq.model,
+            temperature,
+            max_tokens: maxTokens,
+            response_format: { type: "json_object" },
+          });
 
-    const text = chatCompletion.choices[0]?.message?.content || "{}";
-    return parseJsonPayload<T>(text);
+          const text = chatCompletion.choices[0]?.message?.content || "{}";
+          return parseJsonPayload<T>(text);
+        });
+      } catch (err: any) {
+        errors.push(`Groq: ${err?.message || err}`);
+        console.warn("[AI] Primary Groq failed, trying fallback providers:", err?.message || err);
+      }
+    } else {
+      errors.push("Groq API key is not configured");
+    }
+
+    // 2. Secondary provider fallback: Google Gemini (GEMINI_API_KEY)
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        return await callWithBackoff(() => callGeminiProvider<T>(prompt, systemPrompt, maxTokens, temperature), 1);
+      } catch (err: any) {
+        errors.push(`Gemini: ${err?.message || err}`);
+        console.warn("[AI] Gemini fallback failed:", err?.message || err);
+      }
+    }
+
+    // 3. Tertiary provider fallback: OpenAI-compatible endpoint (vLLM / Ollama / OpenAI)
+    if (process.env.FALLBACK_AI_BASE_URL) {
+      try {
+        return await callWithBackoff(() => callOpenAICompatibleFallback<T>(prompt, systemPrompt, maxTokens, temperature), 1);
+      } catch (err: any) {
+        errors.push(`FallbackEndpoint: ${err?.message || err}`);
+        console.warn("[AI] OpenAI-compatible fallback failed:", err?.message || err);
+      }
+    }
+
+    const finalErr: any = new Error(
+      errors[0]?.includes("not configured") && errors.length === 1
+        ? "Groq API key is not configured. Set GROQ_API_KEY in your environment for AI features."
+        : `All configured AI providers failed (${errors.join(" | ")})`
+    );
+    if (errors.some((e) => /429|rate limit/i.test(e))) {
+      finalErr.status = 429;
+    }
+    throw finalErr;
   });
 }
 
@@ -249,7 +358,15 @@ Respond strictly with JSON using this exact shape:
 import type { BattleParamSpec, BattleTestCase, BattleTestSuite } from "@shared/schema";
 import { normalizeParamType } from "./battle-judge";
 
-const FALLBACK_BATTLE_PROBLEMS: Array<{
+export function normalizeBattlePrompt(prompt: string): string {
+  return prompt
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export const FALLBACK_BATTLE_PROBLEMS: Array<{
   problem: string;
   functionName: string;
   params: BattleParamSpec[];
@@ -467,7 +584,7 @@ function cReturnType(t: BattleParamSpec["type"]): string {
   }
 }
 
-function buildStarterCode(
+export function buildStarterCode(
   functionName = "solve",
   params: BattleParamSpec[] = [],
   returnType: BattleParamSpec["type"] = "int",
@@ -504,7 +621,7 @@ function buildStarterCode(
   };
 }
 
-function sanitizeTestSuite(
+export function sanitizeTestSuite(
   functionName: string,
   rawParams: any,
   rawReturnType: any,
@@ -542,8 +659,6 @@ function sanitizeTestSuite(
 export async function generateBattleProblem(
   prompt: string
 ): Promise<{ problem: string; startingCode: Record<string, string>; testCases: BattleTestSuite }> {
-  const { client, model } = getGroqClient();
-
   const systemPrompt = `You are an expert algorithm problem creator.
 The user will provide a problem idea (e.g. "${prompt}").
 Create a concise, direct LeetCode-style problem description AND structured test cases.
@@ -569,28 +684,14 @@ Respond STRICTLY with JSON in this format:
 }`;
 
   try {
-    const response = await callGroqWithRetry(async () => {
-      const chatCompletion = await client.chat.completions.create({
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: prompt },
-        ],
-        model,
-        temperature: 0.2,
-        max_tokens: 1400,
-        response_format: { type: "json_object" },
-      });
-
-      const text = chatCompletion.choices[0]?.message?.content || "{}";
-      return parseJsonPayload<{
-        problem?: string;
-        functionName?: string;
-        params?: any[];
-        returnType?: string;
-        testCases?: any[];
-        startingCode?: Record<string, string>;
-      }>(text);
-    }, 1);
+    const response = await generateJsonResponse<{
+      problem?: string;
+      functionName?: string;
+      params?: any[];
+      returnType?: string;
+      testCases?: any[];
+      startingCode?: Record<string, string>;
+    }>(prompt, systemPrompt, 1400, 0.2);
 
     const suite = sanitizeTestSuite(
       response.functionName || "solve",

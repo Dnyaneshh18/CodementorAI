@@ -2,9 +2,15 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { setupAuth } from "./auth";
 import { storagePromise } from "./storage";
-import { debugCode, analyzeComplexity, detectConcepts, analyzeAll } from "./gemini";
+import { debugCode, analyzeComplexity, detectConcepts, analyzeAll, normalizeBattlePrompt } from "./gemini";
 import { insertCodeSubmissionSchema, insertExecutionHistorySchema, insertLearningAnalyticsSchema } from "@shared/schema";
 import { codeExecutionService, ExecutionResult } from "./code-execution";
+import { createRateLimiter } from "./rate-limit";
+import { recordExecutionAnalytics } from "./analytics-buffer";
+import { publishBattleUpdate, subscribeBattleSocket } from "./realtime";
+import { getCachedAnalysis, setCachedAnalysis, runSingleFlightAnalysis } from "./ai-cache";
+import { consumeDailyAiQuota, getDailyAiQuotaStatus, refundDailyAiQuota } from "./ai-quota";
+import { getAiQueueStats } from "./ai-queue";
 import { WebSocketServer } from "ws";
 import { parse } from "url";
 import { spawn } from "child_process";
@@ -25,8 +31,89 @@ export async function registerRoutes(app: Express): Promise<Server> {
     next();
   };
 
+  const aiLimiter = createRateLimiter({
+    keyPrefix: "ai",
+    windowSeconds: 60,
+    maxRequests: 15,
+    keyBy: "user",
+    message: "AI request limit reached. Please wait a few seconds.",
+  });
+
+  const execLimiter = createRateLimiter({
+    keyPrefix: "exec",
+    windowSeconds: 60,
+    maxRequests: 30,
+    keyBy: "user",
+    message: "Code execution rate limit reached. Please wait a few seconds.",
+  });
+
+  async function runCachedQuotaAi(
+    req: any,
+    res: any,
+    code: string,
+    language: string,
+    type: "all" | "debug" | "complexity" | "concepts",
+    errorText?: string
+  ): Promise<{ data?: any; blockedStatus?: number; blockedMessage?: string }> {
+    const cached = await getCachedAnalysis(code, language, type, errorText);
+    if (cached) {
+      res.setHeader("X-AI-Cache", "HIT");
+      return { data: cached };
+    }
+
+    const quota = await consumeDailyAiQuota(req.user!.id);
+    res.setHeader("X-AI-Quota-Limit", String(quota.limit));
+    res.setHeader("X-AI-Quota-Remaining", String(quota.remaining));
+    if (!quota.allowed) {
+      return {
+        blockedStatus: 429,
+        blockedMessage: `Daily AI analysis quota reached (${quota.limit}/day). Resets at UTC midnight.`,
+      };
+    }
+
+    let fresh: any;
+    try {
+      fresh = await runSingleFlightAnalysis(
+        code,
+        language,
+        type,
+        async () => {
+          let payload: any = {};
+          if (type === "all") {
+            const combined = await analyzeAll(code, language);
+            payload = {
+              debug: combined.debug,
+              complexity: combined.complexity,
+              concepts: combined.concepts,
+            };
+          } else if (type === "debug") {
+            payload = { debug: await debugCode(code, language, errorText) };
+          } else if (type === "complexity") {
+            payload = { complexity: await analyzeComplexity(code, language) };
+          } else {
+            payload = { concepts: await detectConcepts(code, language) };
+          }
+          await setCachedAnalysis(code, language, type, payload, errorText);
+          return payload;
+        },
+        errorText
+      );
+    } catch (err) {
+      await refundDailyAiQuota(req.user!.id);
+      throw err;
+    }
+
+    res.setHeader("X-AI-Cache", "MISS");
+    return { data: fresh };
+  }
+
+  app.get("/api/ai/status", requireAuth, async (req, res) => {
+    const quota = await getDailyAiQuotaStatus(req.user!.id);
+    res.json({ quota, queue: getAiQueueStats() });
+  });
+
   // Debug endpoint
-  app.post("/api/debug", requireAuth, async (req, res) => {
+  app.post("/api/debug", requireAuth, aiLimiter, async (req, res) => {
     try {
       const storage = await storagePromise;
       const { code, language, error } = req.body;
@@ -35,7 +122,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Code and language are required" });
       }
 
-      const debugResult = await debugCode(code, language, error);
+      const ai = await runCachedQuotaAi(req, res, code, language, "debug", error);
+      if (ai.blockedStatus) {
+        return res.status(ai.blockedStatus).json({ message: ai.blockedMessage });
+      }
+      const debugResult = ai.data.debug;
       
       // Save submission to database
       const submission = await storage.createCodeSubmission({
@@ -62,7 +153,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("Debug error:", error);
       const isRateLimit = error?.status === 429 || error?.message?.includes("Rate limit");
-      const status = isRateLimit ? 429 : 500;
+      const status = error?.status === 503 ? 503 : isRateLimit ? 429 : 500;
       const message = isRateLimit
         ? "AI rate limit reached. Please wait a few seconds before retrying."
         : (error?.message || "Failed to debug code");
@@ -71,7 +162,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Complexity analysis endpoint
-  app.post("/api/complexity", requireAuth, async (req, res) => {
+  app.post("/api/complexity", requireAuth, aiLimiter, async (req, res) => {
     try {
       const { code, language } = req.body;
       
@@ -79,7 +170,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Code and language are required" });
       }
 
-      const complexityResult = await analyzeComplexity(code, language);
+      const ai = await runCachedQuotaAi(req, res, code, language, "complexity");
+      if (ai.blockedStatus) {
+        return res.status(ai.blockedStatus).json({ message: ai.blockedMessage });
+      }
+      const complexityResult = ai.data.complexity;
       
       // Save or update submission
       const storage = await storagePromise;
@@ -98,7 +193,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("Complexity analysis error:", error);
       const isRateLimit = error?.status === 429 || error?.message?.includes("Rate limit");
-      const status = isRateLimit ? 429 : 500;
+      const status = error?.status === 503 ? 503 : isRateLimit ? 429 : 500;
       const message = isRateLimit
         ? "AI rate limit reached. Please wait a few seconds before retrying."
         : (error?.message || "Failed to analyze complexity");
@@ -107,7 +202,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Recommendations endpoint
-  app.post("/api/recommendations", requireAuth, async (req, res) => {
+  app.post("/api/recommendations", requireAuth, aiLimiter, async (req, res) => {
     try {
       const { code, language } = req.body;
       
@@ -115,7 +210,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Code and language are required" });
       }
 
-      const conceptResult = await detectConcepts(code, language);
+      const ai = await runCachedQuotaAi(req, res, code, language, "concepts");
+      if (ai.blockedStatus) {
+        return res.status(ai.blockedStatus).json({ message: ai.blockedMessage });
+      }
+      const conceptResult = ai.data.concepts;
       
       // Save or update submission
       const storage = await storagePromise;
@@ -134,7 +233,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("Recommendations error:", error);
       const isRateLimit = error?.status === 429 || error?.message?.includes("Rate limit");
-      const status = isRateLimit ? 429 : 500;
+      const status = error?.status === 503 ? 503 : isRateLimit ? 429 : 500;
       const message = isRateLimit
         ? "AI rate limit reached. Please wait a few seconds before retrying."
         : (error?.message || "Failed to get recommendations");
@@ -173,7 +272,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Real-time code execution endpoint
-  app.post("/api/execute", requireAuth, async (req, res) => {
+  app.post("/api/execute", requireAuth, execLimiter, async (req, res) => {
     try {
       const { code, language, stdin } = req.body;
       
@@ -200,18 +299,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         success: executionResult.exitCode === 0
       });
 
-      // Save execution to code submissions (for legacy compatibility)
-      const submission = await storage.createCodeSubmission({
-        userId: req.user!.id,
-        code,
-        language,
-        timeComplexity: null,
-        spaceComplexity: null,
-        concepts: [],
-        aiSuggestions: `Execution time: ${executionResult.executionTime}ms`,
-        debuggingResults: JSON.stringify(executionResult)
-      });
-
       // Update user progress
       const userProgress = await storage.getUserProgress(req.user!.id);
       if (userProgress) {
@@ -231,15 +318,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
           averageExecutionTime,
           lastActive: new Date()
         });
-
-        // Update learning analytics
-        const successRate = (successfulExecutions / totalExecutions) * 100;
-        await storage.updateLearningAnalytics(req.user!.id, language, {
-          executionsCount: languageUsed[language],
-          successRate,
-          averageTime: executionResult.executionTime
-        });
       }
+
+      // Stage 2/3: Buffer analytics in Redis/memory instead of per-run DB insert
+      await recordExecutionAnalytics(
+        req.user!.id,
+        language,
+        executionResult.exitCode === 0,
+        executionResult.executionTime
+      );
 
       res.json({ ...executionResult, historyId: executionHistory.id });
     } catch (error) {
@@ -261,7 +348,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Enhanced AI analysis endpoint (combines all AI features)
-  app.post("/api/analyze", requireAuth, async (req, res) => {
+  app.post("/api/analyze", requireAuth, aiLimiter, async (req, res) => {
     try {
       const { code, language, analysisType = "all" } = req.body;
       
@@ -269,25 +356,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Code and language are required" });
       }
 
-      const results: any = {};
+      const normalizedType =
+        analysisType === "debug" || analysisType === "complexity" || analysisType === "concepts"
+          ? analysisType
+          : "all";
 
-      // Run single combined analysis for 'all' to minimize token usage, or individual if specific
-      if (analysisType === "all") {
-        const combined = await analyzeAll(code, language);
-        results.debug = combined.debug;
-        results.complexity = combined.complexity;
-        results.concepts = combined.concepts;
-      } else {
-        if (analysisType === "debug") {
-          results.debug = await debugCode(code, language);
-        }
-        if (analysisType === "complexity") {
-          results.complexity = await analyzeComplexity(code, language);
-        }
-        if (analysisType === "concepts") {
-          results.concepts = await detectConcepts(code, language);
-        }
+      const ai = await runCachedQuotaAi(req, res, code, language, normalizedType);
+      if (ai.blockedStatus) {
+        return res.status(ai.blockedStatus).json({ message: ai.blockedMessage });
       }
+      const results = ai.data;
 
       // Save comprehensive analysis to database
       const storage = await storagePromise;
@@ -318,7 +396,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("AI analysis error:", error);
       const isRateLimit = error?.status === 429 || error?.message?.includes("Rate limit");
-      const status = isRateLimit ? 429 : 500;
+      const status = error?.status === 503 ? 503 : isRateLimit ? 429 : 500;
       const message = isRateLimit
         ? "AI rate limit reached. Please wait a few moments before requesting another analysis."
         : (error?.message || "Failed to analyze code");
@@ -431,22 +509,87 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // --- Battle Mode Endpoints ---
+
+  app.get("/api/problems/search", requireAuth, async (req, res) => {
+    try {
+      const q = typeof req.query.q === "string" ? req.query.q : "";
+      const storage = await storagePromise;
+      const results = await storage.searchProblemBank(q, 12);
+      res.json(
+        results.map((r) => ({
+          id: r.id,
+          title: r.title,
+          topic: r.topic,
+          difficulty: r.difficulty,
+          cached: true,
+        }))
+      );
+    } catch (error) {
+      console.error("Problem search error:", error);
+      res.status(500).json({ message: "Failed to search problems" });
+    }
+  });
   
-  app.post("/api/battles/create", requireAuth, async (req, res) => {
+  app.post("/api/battles/create", requireAuth, aiLimiter, async (req, res) => {
     try {
       const { prompt, durationMinutes, teamSize } = req.body;
       if (!prompt) return res.status(400).json({ message: "Problem prompt is required" });
 
-      const { generateBattleProblem } = await import("./gemini");
-      const generatedResult = await generateBattleProblem(prompt);
-
       const storage = await storagePromise;
+      const normalized = normalizeBattlePrompt(prompt);
+
+      // Check PostgreSQL/Redis problem_bank first (0 Groq tokens on match)
+      const cached = await storage.findCachedProblem(normalized);
+      let problemText: string;
+      let startingCode: Record<string, string>;
+      let testCases: any;
+      let optimalSolution: string | null = null;
+      let optimalSolutions: Record<string, string> | null = null;
+
+      if (cached) {
+        problemText = cached.problem;
+        startingCode = cached.startingCode || {};
+        testCases = cached.testCases;
+        optimalSolutions = cached.solutions && Object.keys(cached.solutions).length > 0 ? cached.solutions : null;
+        optimalSolution =
+          cached.optimalSolution ||
+          cached.solutions?.python ||
+          cached.solutions?.cpp ||
+          cached.solutions?.java ||
+          null;
+        await storage.incrementProblemUsage(cached.id);
+      } else {
+        // Only call Groq when the user asks a brand-new question not in problem_bank
+        const { generateBattleProblem } = await import("./gemini");
+        const generatedResult = await generateBattleProblem(prompt);
+        problemText = generatedResult.problem;
+        startingCode = generatedResult.startingCode;
+        testCases = generatedResult.testCases;
+
+        const titleMatch = problemText.match(/^###\s+(.+)$/m);
+        const generatedTitle = titleMatch ? titleMatch[1].trim() : "";
+        const targetTitle = generatedTitle || `${prompt.slice(0, 60)} (${Date.now()})`;
+        await storage.saveProblemToBank({
+          normalizedPrompt: normalized || targetTitle.toLowerCase(),
+          topic: "custom",
+          difficulty: "medium",
+          title: targetTitle,
+          problem: problemText,
+          startingCode,
+          testCases,
+          optimalSolution: null,
+          solutions: {},
+        });
+      }
+
       const battle = await storage.createBattle({
         creatorId: req.user!.id,
         problemPrompt: prompt,
-        generatedProblem: generatedResult.problem,
-        startingCode: generatedResult.startingCode,
-        testCases: generatedResult.testCases,
+        generatedProblem: problemText,
+        startingCode,
+        testCases,
+        optimalSolution,
+        optimalSolutions,
         teamSize: teamSize || 1,
         durationMinutes: durationMinutes || 30
       });
@@ -488,6 +631,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         userId: req.user!.id
       });
 
+      await publishBattleUpdate(battle.id, "joined", { userId: req.user!.id });
       res.json({ success: true });
     } catch (error) {
       console.error("Battle join error:", error);
@@ -510,6 +654,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         startedAt: new Date()
       });
 
+      await publishBattleUpdate(battle.id, "started");
       res.json(updated);
     } catch (error) {
       console.error("Battle start error:", error);
@@ -520,19 +665,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/battles/history", requireAuth, async (req, res) => {
     try {
       const storage = await storagePromise;
-      const battles = await storage.getUserBattles(req.user!.id);
-      
-      // We also want to return participants and submissions for each to show leaderboard info
-      const historyData = await Promise.all(battles.map(async (b) => {
-        const participants = await storage.getBattleParticipants(b.id);
-        const submissions = await storage.getBattleSubmissions(b.id);
-        const users = await Promise.all(participants.map(async (p) => {
-          const user = await storage.getUser(p.userId);
-          return { ...p, username: user?.username };
-        }));
-        return { battle: b, participants: users, submissions };
-      }));
-      
+      const historyData = await storage.getUserBattleHistory(req.user!.id, 30);
       res.json(historyData);
     } catch (error) {
       console.error("Battle history fetch error:", error);
@@ -578,7 +711,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/battles/:id/run-tests", requireAuth, async (req, res) => {
+  app.post("/api/battles/:id/run-tests", requireAuth, execLimiter, async (req, res) => {
     try {
       const { code, language } = req.body;
       if (!code || !language) {
@@ -655,23 +788,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Mark as evaluating to prevent double trigger
         await storage.updateBattle(battle.id, { status: "evaluating" });
         
-        const { evaluateBattleSubmissions } = await import("./gemini");
-        let evalResult: Awaited<ReturnType<typeof evaluateBattleSubmissions>> | null = null;
+        const hasPreStoredSolution =
+          Boolean(battle.optimalSolution) ||
+          Boolean(battle.optimalSolutions && Object.keys(battle.optimalSolutions).length > 0);
+        const allHaveTests = allSubmissions.every((s) => s.testResults && s.testResults.total > 0);
 
-        try {
-          evalResult = await evaluateBattleSubmissions(
-            battle.generatedProblem,
-            allSubmissions.map(s => ({
-              userId: s.userId,
-              code: s.code,
-              language: s.language,
-              testPassed: s.testResults?.passed,
-              testTotal: s.testResults?.total,
-              executionTimeMs: s.testResults?.executionTimeMs,
-            }))
-          );
-        } catch (evalError) {
-          console.error("AI evaluation failed, scoring deterministically from test cases:", evalError);
+        let evalResult: { optimalSolution?: string; rankings: Array<{ userId: string; score: number; qualityBonus?: number; feedback: string }> } | null = null;
+
+        // Skip Groq completely if problem_bank already provided solutions AND test cases ran (0 Groq tokens)
+        if (!hasPreStoredSolution || !allHaveTests) {
+          const { evaluateBattleSubmissions } = await import("./gemini");
+          try {
+            evalResult = await evaluateBattleSubmissions(
+              battle.generatedProblem,
+              allSubmissions.map((s) => ({
+                userId: s.userId,
+                code: s.code,
+                language: s.language,
+                testPassed: s.testResults?.passed,
+                testTotal: s.testResults?.total,
+                executionTimeMs: s.testResults?.executionTimeMs,
+              }))
+            );
+          } catch (evalError) {
+            console.error("AI evaluation failed, scoring deterministically from test cases:", evalError);
+          }
         }
 
         // Compute deterministic hybrid scores (80 pts test cases + 10 pts speed + 10 pts quality)
@@ -713,6 +854,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           optimalSolution: evalResult?.optimalSolution || battle.optimalSolution,
           endedAt: new Date(),
         });
+        await publishBattleUpdate(battle.id, "finished");
+      } else {
+        await publishBattleUpdate(battle.id, "submitted", { userId: req.user!.id });
       }
 
       res.json({ success: true, submission: userSub, testResults: testSummary });
@@ -814,11 +958,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
     });
   });
 
+  const battleWss = new WebSocketServer({ noServer: true });
+  battleWss.on("connection", (ws, request) => {
+    const { query } = parse(request.url || "", true);
+    const battleId = typeof query.battleId === "string" ? query.battleId : "";
+    if (!battleId) {
+      ws.close();
+      return;
+    }
+    subscribeBattleSocket(battleId, ws);
+  });
+
   httpServer.on('upgrade', (request, socket, head) => {
     const { pathname } = parse(request.url || '');
     if (pathname === '/api/execute-ws') {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
+      });
+    } else if (pathname === '/api/battles-ws') {
+      battleWss.handleUpgrade(request, socket, head, (ws) => {
+        battleWss.emit('connection', ws, request);
       });
     }
   });

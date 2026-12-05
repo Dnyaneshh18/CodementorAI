@@ -32,9 +32,11 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
   const [debugResult, setDebugResult] = useState<DebugResult | null>(null);
   const [complexityResult, setComplexityResult] = useState<ComplexityResult | null>(null);
   const [conceptResult, setConceptResult] = useState<ConceptResult | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const debugMutation = useMutation({
     mutationFn: async () => {
+      setErrorMessage(null);
       const res = await apiRequest("POST", "/api/analyze", { 
         code, 
         language, 
@@ -44,10 +46,12 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
       return result.debug;
     },
     onSuccess: (data) => setDebugResult(data),
+    onError: (err: Error) => setErrorMessage(err.message),
   });
 
   const complexityMutation = useMutation({
     mutationFn: async () => {
+      setErrorMessage(null);
       const res = await apiRequest("POST", "/api/analyze", { 
         code, 
         language, 
@@ -57,10 +61,12 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
       return result.complexity;
     },
     onSuccess: (data) => setComplexityResult(data),
+    onError: (err: Error) => setErrorMessage(err.message),
   });
 
   const recommendationsMutation = useMutation({
     mutationFn: async () => {
+      setErrorMessage(null);
       const res = await apiRequest("POST", "/api/analyze", { 
         code, 
         language, 
@@ -70,11 +76,13 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
       return result.concepts;
     },
     onSuccess: (data) => setConceptResult(data),
+    onError: (err: Error) => setErrorMessage(err.message),
   });
 
   // Comprehensive AI analysis mutation
   const comprehensiveAnalysisMutation = useMutation({
     mutationFn: async () => {
+      setErrorMessage(null);
       const res = await apiRequest("POST", "/api/analyze", { 
         code, 
         language, 
@@ -87,6 +95,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
       if (data.complexity) setComplexityResult(data.complexity);
       if (data.concepts) setConceptResult(data.concepts);
     },
+    onError: (err: Error) => setErrorMessage(err.message),
   });
 
   const handleDebug = () => {
@@ -167,6 +176,12 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
             {comprehensiveAnalysisMutation.isPending ? "Analyzing..." : "Complete AI Analysis"}
           </span>
         </Button>
+
+        {errorMessage && (
+          <div className="p-3 rounded-md bg-destructive/10 border border-destructive/30 text-destructive text-xs">
+            {errorMessage}
+          </div>
+        )}
       </div>
 
       {/* Complexity Analysis */}
