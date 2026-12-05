@@ -68,12 +68,51 @@ export const learningAnalytics = pgTable("learning_analytics", {
   conceptsLearned: json("concepts_learned").$type<string[]>().default([]),
 });
 
+export interface BattleParamSpec {
+  name: string;
+  type: "int" | "double" | "bool" | "string" | "int[]" | "string[]" | "int[][]";
+}
+
+export interface BattleTestCase {
+  id: number;
+  input: Record<string, any>;
+  expectedOutput: any;
+  isHidden?: boolean;
+}
+
+export interface BattleTestSuite {
+  functionName: string;
+  params: BattleParamSpec[];
+  returnType: BattleParamSpec["type"];
+  cases: BattleTestCase[];
+}
+
+export interface BattleTestCaseResult {
+  id: number;
+  passed: boolean;
+  isHidden?: boolean;
+  inputDisplay: string;
+  expectedDisplay: string;
+  actualDisplay: string;
+  stdout?: string;
+  error?: string;
+}
+
+export interface BattleSubmissionTestSummary {
+  passed: number;
+  total: number;
+  executionTimeMs: number;
+  compileError?: string;
+  results: BattleTestCaseResult[];
+}
+
 export const battles = pgTable("battles", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   creatorId: varchar("creator_id").notNull().references(() => users.id),
   problemPrompt: text("problem_prompt").notNull(),
   generatedProblem: text("generated_problem").notNull(),
   startingCode: json("starting_code").$type<Record<string, string>>().default({}),
+  testCases: json("test_cases").$type<BattleTestSuite | null>().default(null),
   teamSize: integer("team_size").notNull().default(1),
   durationMinutes: integer("duration_minutes").notNull().default(30),
   status: varchar("status").notNull().default("waiting"), // waiting, active, evaluating, finished
@@ -99,6 +138,7 @@ export const battleSubmissions = pgTable("battle_submissions", {
   isFinal: boolean("is_final").notNull().default(true),
   aiScore: integer("ai_score"),
   aiFeedback: text("ai_feedback"),
+  testResults: json("test_results").$type<BattleSubmissionTestSummary | null>().default(null),
   rank: integer("rank"),
   submittedAt: timestamp("submitted_at").notNull().defaultNow(),
 });

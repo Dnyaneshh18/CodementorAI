@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { MonacoEditor } from "@/components/monaco-editor";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Swords, Users, Clock, Trophy, Play, Copy, AlertTriangle, RefreshCw, History, ChevronRight } from "lucide-react";
+import { Swords, Users, Clock, Trophy, Play, Copy, AlertTriangle, RefreshCw, History, ChevronRight, CheckCircle2, XCircle, FlaskConical } from "lucide-react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -29,6 +29,9 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
   const [code, setCode] = useState("");
   const [language, setLanguage] = useState("javascript");
   const [timeRemaining, setTimeRemaining] = useState(0);
+  const [activeTestTab, setActiveTestTab] = useState<'testcase' | 'result'>('testcase');
+  const [selectedCaseIdx, setSelectedCaseIdx] = useState(0);
+  const [testRunResult, setTestRunResult] = useState<any | null>(null);
 
   // Poll for battle updates
   const { data: battleData, refetch } = useQuery({
@@ -70,6 +73,9 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
           rawCode = rawCode.replace(/\\n/g, '\n');
         }
         setCode(rawCode);
+        setTestRunResult(null);
+        setActiveTestTab('testcase');
+        setSelectedCaseIdx(0);
 
         // Calculate remaining time
         const start = new Date(battleData.battle.startedAt).getTime();
@@ -137,6 +143,18 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
     onSuccess: () => {
       setView('results');
     }
+  });
+
+  const runTestsMutation = useMutation({
+    mutationFn: async (data: { code: string; language: string }) => {
+      const res = await apiRequest("POST", `/api/battles/${battleId}/run-tests`, data);
+      return await res.json();
+    },
+    onSuccess: (data) => {
+      setTestRunResult(data);
+      setActiveTestTab('result');
+      setSelectedCaseIdx(0);
+    },
   });
 
   const handleForceSubmit = useCallback(() => {
@@ -384,6 +402,13 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
   }
 
   if (view === 'arena') {
+    const sampleCases: Array<{ id: number; input: Record<string, any>; expectedOutput: any }> =
+      battleData?.battle?.testCases?.cases || [];
+    const hiddenCount: number = battleData?.battle?.testCases?.hiddenCount || 0;
+    const activeCase = sampleCases[selectedCaseIdx] || sampleCases[0];
+    const resultCases: any[] = testRunResult?.results || [];
+    const activeResultCase = resultCases[selectedCaseIdx] || resultCases[0];
+
     return (
       <div className="flex flex-col h-screen w-full relative overflow-hidden bg-background">
         <header className="h-16 bg-card border-b border-border flex items-center justify-between px-6 flex-shrink-0">
@@ -391,7 +416,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
             <Swords className="text-red-500 w-6 h-6 animate-pulse" />
             <h1 className="text-lg font-semibold text-red-500">BATTLE ACTIVE</h1>
           </div>
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-4">
             <Select value={language} onValueChange={(v) => {
               setLanguage(v);
               const aiTemplates = battleData?.battle?.startingCode || {};
@@ -409,6 +434,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
                 rawCode = rawCode.replace(/\\n/g, '\n');
               }
               setCode(rawCode);
+              setTestRunResult(null);
             }}>
               <SelectTrigger className="w-[140px]">
                 <SelectValue placeholder="Language" />
@@ -427,6 +453,19 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
               <Clock className="w-5 h-5" />
               {formatTime(timeRemaining)}
             </div>
+            <Button
+              variant="outline"
+              className="gap-2 border-emerald-500/50 text-emerald-400 hover:bg-emerald-500/10 hover:text-emerald-300"
+              onClick={() => runTestsMutation.mutate({ code, language })}
+              disabled={runTestsMutation.isPending || sampleCases.length === 0}
+            >
+              {runTestsMutation.isPending ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <Play className="w-4 h-4" />
+              )}
+              {runTestsMutation.isPending ? "Running..." : "Run Tests"}
+            </Button>
             <Button variant="destructive" onClick={() => handleForceSubmit()} disabled={submitMutation.isPending}>
               {submitMutation.isPending ? "Submitting..." : "Submit Solution"}
             </Button>
@@ -435,7 +474,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
 
         <div className="flex-1 overflow-hidden">
           <PanelGroup direction="horizontal">
-            <Panel defaultSize={35} minSize={20}>
+            <Panel defaultSize={38} minSize={22}>
               <div className="h-full bg-card p-6 overflow-y-auto prose prose-invert max-w-none">
                 <div className="flex items-center gap-2 text-amber-500 mb-6 bg-amber-500/10 p-3 rounded border border-amber-500/20 shadow">
                   <AlertTriangle className="w-5 h-5 flex-shrink-0" />
@@ -452,18 +491,208 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
             <PanelResizeHandle className="w-1.5 bg-border hover:bg-primary/50 transition-colors cursor-col-resize flex items-center justify-center">
               <div className="h-8 w-1 rounded-full bg-muted-foreground/30" />
             </PanelResizeHandle>
-            <Panel defaultSize={65} minSize={30}>
-              <div className="h-full relative" onPaste={handlePaste} onCopyCapture={(e) => e.preventDefault()}>
-                <MonacoEditor
-                  code={code}
-                  language={language}
-                  onChange={setCode}
-                  options={{
-                    minimap: { enabled: false },
-                    fontSize: 16
-                  }}
-                />
-              </div>
+            <Panel defaultSize={62} minSize={30}>
+              <PanelGroup direction="vertical">
+                <Panel defaultSize={62} minSize={25}>
+                  <div className="h-full relative" onPaste={handlePaste} onCopyCapture={(e) => e.preventDefault()}>
+                    <MonacoEditor
+                      code={code}
+                      language={language}
+                      onChange={setCode}
+                      options={{
+                        minimap: { enabled: false },
+                        fontSize: 16
+                      }}
+                    />
+                  </div>
+                </Panel>
+                <PanelResizeHandle className="h-1.5 bg-border hover:bg-primary/50 transition-colors cursor-row-resize flex items-center justify-center">
+                  <div className="w-8 h-1 rounded-full bg-muted-foreground/30" />
+                </PanelResizeHandle>
+                <Panel defaultSize={38} minSize={20}>
+                  <div className="h-full bg-card flex flex-col overflow-hidden">
+                    {/* LeetCode-style Testcase / Test Result Tab Bar */}
+                    <div className="h-10 px-4 border-b border-border flex items-center justify-between bg-muted/20 flex-shrink-0">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTestTab('testcase')}
+                          className={`px-3 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                            activeTestTab === 'testcase'
+                              ? 'bg-background text-foreground border border-border'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          <FlaskConical className="w-3.5 h-3.5 text-emerald-400" />
+                          Testcase
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTestTab('result')}
+                          className={`px-3 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                            activeTestTab === 'result'
+                              ? 'bg-background text-foreground border border-border'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {testRunResult ? (
+                            testRunResult.passed === testRunResult.total && !testRunResult.compileError ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <XCircle className="w-3.5 h-3.5 text-red-400" />
+                            )
+                          ) : null}
+                          Test Result
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                        {hiddenCount > 0 && (
+                          <span>+{hiddenCount} hidden judge cases on Submit</span>
+                        )}
+                        {testRunResult && (
+                          <span className="font-mono text-foreground/80">
+                            {testRunResult.executionTimeMs}ms
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Panel Body */}
+                    <div className="flex-1 overflow-y-auto p-4 text-sm">
+                      {activeTestTab === 'testcase' ? (
+                        sampleCases.length === 0 ? (
+                          <div className="text-muted-foreground text-xs">
+                            No structured test cases available for this battle.
+                          </div>
+                        ) : (
+                          <div className="space-y-4">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {sampleCases.map((tc, idx) => (
+                                <button
+                                  key={tc.id}
+                                  type="button"
+                                  onClick={() => setSelectedCaseIdx(idx)}
+                                  className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+                                    selectedCaseIdx === idx
+                                      ? 'bg-primary/20 text-primary border border-primary/40'
+                                      : 'bg-muted/50 text-muted-foreground hover:text-foreground'
+                                  }`}
+                                >
+                                  Case {idx + 1}
+                                </button>
+                              ))}
+                            </div>
+
+                            {activeCase && (
+                              <div className="space-y-3 font-mono text-xs">
+                                {Object.entries(activeCase.input || {}).map(([paramName, paramVal]) => (
+                                  <div key={paramName}>
+                                    <div className="text-muted-foreground mb-1">{paramName} =</div>
+                                    <div className="bg-background border border-border rounded px-3 py-2 text-foreground">
+                                      {JSON.stringify(paramVal)}
+                                    </div>
+                                  </div>
+                                ))}
+                                <div>
+                                  <div className="text-muted-foreground mb-1">Expected Output =</div>
+                                  <div className="bg-background border border-border rounded px-3 py-2 text-emerald-400">
+                                    {JSON.stringify(activeCase.expectedOutput)}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      ) : !testRunResult ? (
+                        <div className="text-muted-foreground text-xs py-6 text-center">
+                          Click <span className="text-emerald-400 font-semibold">Run Tests</span> to execute your code against sample test cases.
+                        </div>
+                      ) : testRunResult.compileError ? (
+                        <div className="space-y-2">
+                          <div className="text-red-400 font-semibold flex items-center gap-2">
+                            <XCircle className="w-4 h-4" />
+                            Compilation / Runtime Error
+                          </div>
+                          <pre className="bg-red-950/30 border border-red-500/30 rounded p-3 text-xs font-mono text-red-300 whitespace-pre-wrap">
+                            {testRunResult.compileError}
+                          </pre>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          <div className="flex items-center gap-3">
+                            {testRunResult.passed === testRunResult.total ? (
+                              <span className="text-emerald-400 font-bold text-base flex items-center gap-1.5">
+                                <CheckCircle2 className="w-4 h-4" />
+                                Accepted ({testRunResult.passed}/{testRunResult.total} sample cases)
+                              </span>
+                            ) : (
+                              <span className="text-red-400 font-bold text-base flex items-center gap-1.5">
+                                <XCircle className="w-4 h-4" />
+                                Wrong Answer ({testRunResult.passed}/{testRunResult.total} passed)
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {resultCases.map((rc, idx) => (
+                              <button
+                                key={rc.id}
+                                type="button"
+                                onClick={() => setSelectedCaseIdx(idx)}
+                                className={`px-3 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                                  selectedCaseIdx === idx
+                                    ? 'bg-primary/20 text-foreground border border-primary/40'
+                                    : 'bg-muted/50 text-muted-foreground hover:text-foreground'
+                                }`}
+                              >
+                                <span className={`w-2 h-2 rounded-full ${rc.passed ? 'bg-emerald-400' : 'bg-red-400'}`} />
+                                Case {idx + 1}
+                              </button>
+                            ))}
+                          </div>
+
+                          {activeResultCase && (
+                            <div className="space-y-2.5 font-mono text-xs">
+                              <div>
+                                <div className="text-muted-foreground mb-1">Input</div>
+                                <div className="bg-background border border-border rounded px-3 py-2 text-foreground">
+                                  {activeResultCase.inputDisplay}
+                                </div>
+                              </div>
+                              {activeResultCase.stdout && (
+                                <div>
+                                  <div className="text-muted-foreground mb-1">Stdout</div>
+                                  <div className="bg-background border border-border rounded px-3 py-2 text-gray-300 whitespace-pre-wrap">
+                                    {activeResultCase.stdout}
+                                  </div>
+                                </div>
+                              )}
+                              <div>
+                                <div className="text-muted-foreground mb-1">Your Output</div>
+                                <div
+                                  className={`bg-background border rounded px-3 py-2 ${
+                                    activeResultCase.passed
+                                      ? 'border-emerald-500/40 text-emerald-400'
+                                      : 'border-red-500/40 text-red-400'
+                                  }`}
+                                >
+                                  {activeResultCase.actualDisplay}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-muted-foreground mb-1">Expected</div>
+                                <div className="bg-background border border-border rounded px-3 py-2 text-emerald-400">
+                                  {activeResultCase.expectedDisplay}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </Panel>
+              </PanelGroup>
             </Panel>
           </PanelGroup>
         </div>
@@ -493,9 +722,23 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
                       #{sub.rank || '-'}
                     </div>
                     <div className="flex-1">
-                      <div className="flex justify-between items-center mb-2">
+                      <div className="flex justify-between items-center mb-2 flex-wrap gap-2">
                         <h3 className="text-xl font-bold">{participant?.username || 'Unknown User'}</h3>
-                        <span className="text-lg font-bold text-green-400">Score: {sub.aiScore || 0}/100</span>
+                        <div className="flex items-center gap-3">
+                          {sub.testResults && sub.testResults.total > 0 && (
+                            <Badge
+                              variant={sub.testResults.passed === sub.testResults.total ? "default" : "secondary"}
+                              className={
+                                sub.testResults.passed === sub.testResults.total
+                                  ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
+                                  : "bg-red-500/20 text-red-400 border-red-500/30"
+                              }
+                            >
+                              {sub.testResults.passed}/{sub.testResults.total} Test Cases • {sub.testResults.executionTimeMs}ms
+                            </Badge>
+                          )}
+                          <span className="text-lg font-bold text-green-400">Score: {sub.aiScore || 0}/100</span>
+                        </div>
                       </div>
                       <p className="text-muted-foreground text-sm mb-4 leading-relaxed">{sub.aiFeedback}</p>
                       

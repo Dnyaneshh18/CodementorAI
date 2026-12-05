@@ -282,6 +282,7 @@ export class MemStorage implements IStorage {
       status: "waiting",
       createdAt: new Date(),
       startingCode: (battle.startingCode as Record<string, string>) || null,
+      testCases: battle.testCases ?? null,
       optimalSolution: battle.optimalSolution || null
     };
     return newBattle;
@@ -318,6 +319,7 @@ export class MemStorage implements IStorage {
       isFinal: submission.isFinal ?? true,
       aiScore: submission.aiScore ?? null,
       aiFeedback: submission.aiFeedback ?? null,
+      testResults: submission.testResults ?? null,
       rank: submission.rank ?? null,
       submittedAt: new Date()
     };

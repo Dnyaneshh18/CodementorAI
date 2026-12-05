@@ -40,19 +40,14 @@ const loginSchema = z.object({
   password: z.string().min(1),
 });
 
-export function setupAuth(app: Express) {
-  // Initialize with a temporary session store
-  let sessionStore: session.Store;
-  
-  storagePromise.then(storage => {
-    sessionStore = storage.sessionStore;
-  });
+export async function setupAuth(app: Express) {
+  const storage = await storagePromise;
 
   const sessionSettings: session.SessionOptions = {
     secret: process.env.SESSION_SECRET || "fallback-secret-for-development",
     resave: false,
     saveUninitialized: false,
-    store: sessionStore,
+    store: storage.sessionStore,
   };
 
   app.set("trust proxy", 1);

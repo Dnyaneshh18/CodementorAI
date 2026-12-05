@@ -13,9 +13,9 @@ import { writeFileSync, unlinkSync } from "fs";
 import os from "os";
 import { randomUUID } from "crypto";
 
-export function registerRoutes(app: Express): Server {
+export async function registerRoutes(app: Express): Promise<Server> {
   // sets up /api/register, /api/login, /api/logout, /api/user
-  setupAuth(app);
+  await setupAuth(app);
 
   // Middleware to check authentication for protected routes
   const requireAuth = (req: any, res: any, next: any) => {
@@ -446,6 +446,7 @@ export function registerRoutes(app: Express): Server {
         problemPrompt: prompt,
         generatedProblem: generatedResult.problem,
         startingCode: generatedResult.startingCode,
+        testCases: generatedResult.testCases,
         teamSize: teamSize || 1,
         durationMinutes: durationMinutes || 30
       });
@@ -557,10 +558,49 @@ export function registerRoutes(app: Express): Server {
 
       const submissions = await storage.getBattleSubmissions(battle.id);
 
-      res.json({ battle, participants: users, submissions });
+      // Never leak hidden judge test cases to clients while battle is in progress
+      const sanitizedBattle = battle.testCases
+        ? {
+            ...battle,
+            testCases: {
+              ...battle.testCases,
+              totalCount: battle.testCases.cases.length,
+              hiddenCount: battle.testCases.cases.filter((c) => c.isHidden).length,
+              cases: battle.testCases.cases.filter((c) => !c.isHidden),
+            },
+          }
+        : battle;
+
+      res.json({ battle: sanitizedBattle, participants: users, submissions });
     } catch (error) {
       console.error("Battle fetch error:", error);
       res.status(500).json({ message: "Failed to fetch battle" });
+    }
+  });
+
+  app.post("/api/battles/:id/run-tests", requireAuth, async (req, res) => {
+    try {
+      const { code, language } = req.body;
+      if (!code || !language) {
+        return res.status(400).json({ message: "Code and language are required" });
+      }
+
+      const storage = await storagePromise;
+      const battle = await storage.getBattle(req.params.id);
+      if (!battle) return res.status(404).json({ message: "Battle not found" });
+      if (battle.status !== "active") {
+        return res.status(400).json({ message: "Battle is not active" });
+      }
+      if (!battle.testCases || !battle.testCases.cases?.length) {
+        return res.status(400).json({ message: "No test cases configured for this battle" });
+      }
+
+      const { runBattleTestSuite } = await import("./battle-judge");
+      const summary = await runBattleTestSuite(code, language, battle.testCases, false);
+      res.json(summary);
+    } catch (error: any) {
+      console.error("Battle run-tests error:", error);
+      res.status(500).json({ message: error?.message || "Failed to run tests" });
     }
   });
 
@@ -575,6 +615,12 @@ export function registerRoutes(app: Express): Server {
         return res.status(400).json({ message: "Battle is not active" });
       }
 
+      const { runBattleTestSuite, calculateHybridBattleScore } = await import("./battle-judge");
+      const testSummary =
+        battle.testCases && battle.testCases.cases?.length
+          ? await runBattleTestSuite(code, language, battle.testCases, true)
+          : null;
+
       // Check if user already submitted
       const existingSubmissions = await storage.getBattleSubmissions(battle.id);
       let userSub = existingSubmissions.find(s => s.userId === req.user!.id);
@@ -585,13 +631,15 @@ export function registerRoutes(app: Express): Server {
           userId: req.user!.id,
           code,
           language,
-          isFinal: true
+          isFinal: true,
+          testResults: testSummary
         });
       } else {
         userSub = await storage.updateBattleSubmission(userSub.id, {
           code,
           language,
-          isFinal: true
+          isFinal: true,
+          testResults: testSummary
         });
       }
 
@@ -607,41 +655,67 @@ export function registerRoutes(app: Express): Server {
         // Mark as evaluating to prevent double trigger
         await storage.updateBattle(battle.id, { status: "evaluating" });
         
-        // Trigger async evaluation
         const { evaluateBattleSubmissions } = await import("./gemini");
-        
+        let evalResult: Awaited<ReturnType<typeof evaluateBattleSubmissions>> | null = null;
+
         try {
-          const evalResult = await evaluateBattleSubmissions(
-            battle.generatedProblem, 
-            allSubmissions.map(s => ({ userId: s.userId, code: s.code, language: s.language }))
+          evalResult = await evaluateBattleSubmissions(
+            battle.generatedProblem,
+            allSubmissions.map(s => ({
+              userId: s.userId,
+              code: s.code,
+              language: s.language,
+              testPassed: s.testResults?.passed,
+              testTotal: s.testResults?.total,
+              executionTimeMs: s.testResults?.executionTimeMs,
+            }))
           );
-
-          // Update submissions with ranks
-          for (const rankInfo of evalResult.rankings) {
-            const sub = allSubmissions.find(s => s.userId === rankInfo.userId);
-            if (sub) {
-              await storage.updateBattleSubmission(sub.id, {
-                aiScore: rankInfo.score,
-                aiFeedback: rankInfo.feedback,
-                rank: rankInfo.rank
-              });
-            }
-          }
-
-          // Finish battle
-          await storage.updateBattle(battle.id, {
-            status: "finished",
-            optimalSolution: evalResult.optimalSolution,
-            endedAt: new Date()
-          });
         } catch (evalError) {
-          console.error("Evaluation failed:", evalError);
-          // Revert to active or handle failure
-          await storage.updateBattle(battle.id, { status: "finished", endedAt: new Date() });
+          console.error("AI evaluation failed, scoring deterministically from test cases:", evalError);
         }
+
+        // Compute deterministic hybrid scores (80 pts test cases + 10 pts speed + 10 pts quality)
+        const scored = allSubmissions.map(sub => {
+          const aiInfo = evalResult?.rankings?.find(r => r.userId === sub.userId);
+          if (sub.testResults && sub.testResults.total > 0) {
+            const { score, breakdown } = calculateHybridBattleScore(sub.testResults, aiInfo?.qualityBonus);
+            const feedback = aiInfo?.feedback ? `${breakdown} — ${aiInfo.feedback}` : breakdown;
+            return { sub, score, feedback };
+          }
+          return {
+            sub,
+            score: aiInfo?.score ?? 0,
+            feedback: aiInfo?.feedback ?? "Evaluated without test suite.",
+          };
+        });
+
+        // Rank by score desc, then passed tests desc, then runtime asc, then submittedAt asc
+        scored.sort((a, b) => {
+          if (b.score !== a.score) return b.score - a.score;
+          const passedDiff = (b.sub.testResults?.passed ?? 0) - (a.sub.testResults?.passed ?? 0);
+          if (passedDiff !== 0) return passedDiff;
+          const timeDiff = (a.sub.testResults?.executionTimeMs ?? 999999) - (b.sub.testResults?.executionTimeMs ?? 999999);
+          if (timeDiff !== 0) return timeDiff;
+          return new Date(a.sub.submittedAt).getTime() - new Date(b.sub.submittedAt).getTime();
+        });
+
+        for (let i = 0; i < scored.length; i++) {
+          const { sub, score, feedback } = scored[i];
+          await storage.updateBattleSubmission(sub.id, {
+            aiScore: score,
+            aiFeedback: feedback,
+            rank: i + 1,
+          });
+        }
+
+        await storage.updateBattle(battle.id, {
+          status: "finished",
+          optimalSolution: evalResult?.optimalSolution || battle.optimalSolution,
+          endedAt: new Date(),
+        });
       }
 
-      res.json({ success: true, submission: userSub });
+      res.json({ success: true, submission: userSub, testResults: testSummary });
     } catch (error) {
       console.error("Battle submit error:", error);
       res.status(500).json({ message: "Failed to submit solution" });

@@ -41,11 +41,19 @@ export function InteractiveTerminal({ code, language, isExecuting, onExecutionCo
     term.current.writeln("\x1b[38;5;244mReady. Click 'Run' to execute code interactively...\x1b[0m");
 
     const handleResize = () => {
-      fitAddon.current?.fit();
+      try {
+        fitAddon.current?.fit();
+      } catch {}
     };
     window.addEventListener("resize", handleResize);
 
+    const resizeObserver = new ResizeObserver(() => {
+      handleResize();
+    });
+    resizeObserver.observe(terminalRef.current);
+
     return () => {
+      resizeObserver.disconnect();
       window.removeEventListener("resize", handleResize);
       term.current?.dispose();
     };
@@ -58,6 +66,10 @@ export function InteractiveTerminal({ code, language, isExecuting, onExecutionCo
     // Clear previous output
     term.current.reset();
     term.current.writeln("\x1b[38;5;14m> Starting execution...\x1b[0m\r\n");
+
+    // Line buffer so single-character reads (e.g. C/C++ cin >> op) wait for Enter
+    let inputBuffer = "";
+    let isRunning = true;
 
     // Close existing ws if any
     if (ws.current) {
@@ -83,6 +95,8 @@ export function InteractiveTerminal({ code, language, isExecuting, onExecutionCo
         } else if (msg.type === "error") {
           term.current?.write(`\x1b[31m${msg.data}\x1b[0m`);
         } else if (msg.type === "exit") {
+          isRunning = false;
+          inputBuffer = "";
           term.current?.writeln(`\r\n\x1b[38;5;244m[Process exited with code ${msg.code}]\x1b[0m`);
           onExecutionComplete(msg.code);
         }
@@ -92,32 +106,53 @@ export function InteractiveTerminal({ code, language, isExecuting, onExecutionCo
     };
 
     ws.current.onerror = () => {
+      isRunning = false;
+      inputBuffer = "";
       term.current?.writeln("\x1b[31m\r\n[WebSocket Connection Error]\x1b[0m");
       onExecutionComplete(1);
     };
 
     ws.current.onclose = () => {
-      // closed
+      isRunning = false;
+      inputBuffer = "";
     };
 
-    // Capture terminal keystrokes and send them to the server
-    const dataListener = term.current.onData((data) => {
-      // Handle local echo properly for Enter and Backspace
-      if (data === '\r') {
-        term.current?.write('\r\n');
-      } else if (data === '\x7f') {
-        term.current?.write('\b \b');
-      } else {
-        term.current?.write(data);
-      }
-      
+    const sendLine = (line: string) => {
       if (ws.current?.readyState === WebSocket.OPEN) {
-        // Send \r\n when Enter is pressed so the backend process detects the newline
-        ws.current.send(JSON.stringify({ type: "input", data: data === '\r' ? '\r\n' : data }));
+        ws.current.send(JSON.stringify({ type: "input", data: `${line}\n` }));
+      }
+    };
+
+    // Buffer keystrokes per line and flush on Enter so prompts stay cleanly on separate lines
+    const dataListener = term.current.onData((data) => {
+      if (!isRunning || data.startsWith('\x1b')) {
+        return;
+      }
+
+      for (let i = 0; i < data.length; i++) {
+        const ch = data[i];
+
+        if (ch === '\r' || ch === '\n') {
+          if (ch === '\n' && i > 0 && data[i - 1] === '\r') {
+            continue;
+          }
+          term.current?.write('\r\n');
+          sendLine(inputBuffer);
+          inputBuffer = "";
+        } else if (ch === '\x7f' || ch === '\b') {
+          if (inputBuffer.length > 0) {
+            inputBuffer = inputBuffer.slice(0, -1);
+            term.current?.write('\b \b');
+          }
+        } else if (ch >= ' ' || ch === '\t') {
+          inputBuffer += ch;
+          term.current?.write(ch);
+        }
       }
     });
 
     return () => {
+      isRunning = false;
       dataListener.dispose();
       ws.current?.close();
     };

@@ -7,10 +7,11 @@ import { ExecutionHistory } from "@/components/execution-history";
 import { ProgressDashboard } from "@/components/progress-dashboard";
 import { BattleDashboard } from "@/components/battle-dashboard";
 import { InteractiveTerminal } from "@/components/interactive-terminal";
+import { SettingsPanel } from "@/components/settings-panel";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
-import { Play, Download, RefreshCw, CheckCircle, XCircle, Clock, PanelRightOpen, PanelRightClose, History } from "lucide-react";
+import { Play, Download, RefreshCw, CheckCircle, XCircle, Clock, PanelRightOpen, PanelRightClose, History, ChevronDown, ChevronUp } from "lucide-react";
 import type { ViewType } from "@/pages/home-page";
 
 interface ExecutionResult {
@@ -43,16 +44,15 @@ export function CodeWorkspace({
   const [isResizing, setIsResizing] = useState(false);
   const consoleRef = useRef<HTMLDivElement>(null);
 
+  const COLLAPSED_CONSOLE_HEIGHT = 48;
+
   // Handle mouse move for resizing
   const handleMouseMove = useCallback((e: MouseEvent) => {
     if (!isResizing) return;
-    
-    if (consoleRef.current) {
-      const containerRect = consoleRef.current.getBoundingClientRect();
-      const newHeight = window.innerHeight - e.clientY - 16; // 16px padding from bottom
-      // Limit height between 200px and 80% of viewport
-      setConsoleHeight(Math.min(Math.max(newHeight, 200), window.innerHeight * 0.8));
-    }
+
+    const rawHeight = window.innerHeight - e.clientY;
+    const clampedHeight = Math.min(Math.max(rawHeight, COLLAPSED_CONSOLE_HEIGHT), window.innerHeight * 0.85);
+    setConsoleHeight(clampedHeight);
   }, [isResizing]);
 
   // Handle mouse up to stop resizing
@@ -96,6 +96,9 @@ export function CodeWorkspace({
   const handleRunCode = () => {
     if (!code.trim()) {
       return;
+    }
+    if (consoleHeight < 150) {
+      setConsoleHeight(300);
     }
     setIsExecuting(true);
     setTriggerRun(prev => prev + 1);
@@ -160,6 +163,14 @@ export function CodeWorkspace({
 
   if (activeView === 'battle') {
     return <BattleDashboard onArenaStateChange={onSidebarVisibilityChange} />;
+  }
+
+  if (activeView === 'settings') {
+    return (
+      <div className="flex-1 overflow-auto bg-background p-6">
+        <SettingsPanel />
+      </div>
+    );
   }
 
   // Default Editor View
@@ -249,18 +260,21 @@ export function CodeWorkspace({
           {/* Console - Lower Half */}
           <div 
             ref={consoleRef}
-            className="flex flex-col border-t border-border bg-card w-full overflow-hidden"
+            className={`flex flex-col border-t border-border bg-card w-full overflow-hidden flex-shrink-0 ${isResizing ? 'select-none' : ''}`}
             style={{ 
               height: `${consoleHeight}px`,
-              minHeight: '200px',
-              maxHeight: '80vh',
+              minHeight: `${COLLAPSED_CONSOLE_HEIGHT}px`,
+              maxHeight: '85vh',
               transition: isResizing ? 'none' : 'height 0.2s ease-out'
             }}
           >
             {/* Resize handle */}
             <div 
-              className="h-2 w-full bg-transparent hover:h-3 hover:bg-primary/20 cursor-row-resize transition-all duration-100 flex items-center justify-center group"
-              onMouseDown={() => setIsResizing(true)}
+              className="h-2 w-full bg-transparent hover:bg-primary/20 cursor-row-resize transition-colors flex items-center justify-center group flex-shrink-0"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setIsResizing(true);
+              }}
             >
               <div className="w-12 h-0.5 bg-muted-foreground/40 group-hover:bg-primary rounded-full" />
             </div>
@@ -284,6 +298,23 @@ export function CodeWorkspace({
                   }}
                 >
                   <span className="text-xs">Clear</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6"
+                  title={consoleHeight <= COLLAPSED_CONSOLE_HEIGHT + 4 ? "Expand Console" : "Collapse Console"}
+                  onClick={() =>
+                    setConsoleHeight(
+                      consoleHeight <= COLLAPSED_CONSOLE_HEIGHT + 4 ? 300 : COLLAPSED_CONSOLE_HEIGHT
+                    )
+                  }
+                >
+                  {consoleHeight <= COLLAPSED_CONSOLE_HEIGHT + 4 ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
                 </Button>
               </div>
             </div>

@@ -246,7 +246,16 @@ Respond strictly with JSON using this exact shape:
   };
 }
 
-const FALLBACK_BATTLE_PROBLEMS = [
+import type { BattleParamSpec, BattleTestCase, BattleTestSuite } from "@shared/schema";
+import { normalizeParamType } from "./battle-judge";
+
+const FALLBACK_BATTLE_PROBLEMS: Array<{
+  problem: string;
+  functionName: string;
+  params: BattleParamSpec[];
+  returnType: BattleParamSpec["type"];
+  testCases: BattleTestCase[];
+}> = [
   {
     problem: `### Two Sum
 
@@ -268,7 +277,19 @@ You may assume that each input would have exactly one solution, and you may not 
 - \`-10^9 <= nums[i] <= 10^9\`
 - \`-10^9 <= target <= 10^9\``,
     functionName: "twoSum",
-    params: ["nums", "target"]
+    params: [
+      { name: "nums", type: "int[]" },
+      { name: "target", type: "int" },
+    ],
+    returnType: "int[]",
+    testCases: [
+      { id: 1, input: { nums: [2, 7, 11, 15], target: 9 }, expectedOutput: [0, 1], isHidden: false },
+      { id: 2, input: { nums: [3, 2, 4], target: 6 }, expectedOutput: [1, 2], isHidden: false },
+      { id: 3, input: { nums: [3, 3], target: 6 }, expectedOutput: [0, 1], isHidden: false },
+      { id: 4, input: { nums: [-1, -2, -3, -4, -5], target: -8 }, expectedOutput: [2, 4], isHidden: true },
+      { id: 5, input: { nums: [0, 4, 3, 0], target: 0 }, expectedOutput: [0, 3], isHidden: true },
+      { id: 6, input: { nums: [1, 5, 8, 12, 19], target: 20 }, expectedOutput: [0, 4], isHidden: true },
+    ],
   },
   {
     problem: `### Valid Parentheses
@@ -296,7 +317,16 @@ An input string is valid if:
 - \`1 <= s.length <= 10^4\`
 - \`s\` consists of parentheses only \`'()[]{}'\`.`,
     functionName: "isValid",
-    params: ["s"]
+    params: [{ name: "s", type: "string" }],
+    returnType: "bool",
+    testCases: [
+      { id: 1, input: { s: "()" }, expectedOutput: true, isHidden: false },
+      { id: 2, input: { s: "()[]{}" }, expectedOutput: true, isHidden: false },
+      { id: 3, input: { s: "(]" }, expectedOutput: false, isHidden: false },
+      { id: 4, input: { s: "([)]" }, expectedOutput: false, isHidden: true },
+      { id: 5, input: { s: "{[]}" }, expectedOutput: true, isHidden: true },
+      { id: 6, input: { s: "(((" }, expectedOutput: false, isHidden: true },
+    ],
   },
   {
     problem: `### Longest Substring Without Repeating Characters
@@ -317,45 +347,225 @@ Given a string \`s\`, find the length of the longest substring without repeating
 - \`0 <= s.length <= 5 * 10^4\`
 - \`s\` consists of English letters, digits, symbols and spaces.`,
     functionName: "lengthOfLongestSubstring",
-    params: ["s"]
-  }
+    params: [{ name: "s", type: "string" }],
+    returnType: "int",
+    testCases: [
+      { id: 1, input: { s: "abcabcbb" }, expectedOutput: 3, isHidden: false },
+      { id: 2, input: { s: "bbbbb" }, expectedOutput: 1, isHidden: false },
+      { id: 3, input: { s: "pwwkew" }, expectedOutput: 3, isHidden: false },
+      { id: 4, input: { s: "" }, expectedOutput: 0, isHidden: true },
+      { id: 5, input: { s: "dvdf" }, expectedOutput: 3, isHidden: true },
+      { id: 6, input: { s: "abba" }, expectedOutput: 2, isHidden: true },
+    ],
+  },
 ];
+
+function tsType(t: BattleParamSpec["type"]): string {
+  switch (t) {
+    case "int":
+    case "double":
+      return "number";
+    case "bool":
+      return "boolean";
+    case "string":
+      return "string";
+    case "int[]":
+      return "number[]";
+    case "string[]":
+      return "string[]";
+    case "int[][]":
+      return "number[][]";
+  }
+}
+
+function pyType(t: BattleParamSpec["type"]): string {
+  switch (t) {
+    case "int":
+      return "int";
+    case "double":
+      return "float";
+    case "bool":
+      return "bool";
+    case "string":
+      return "str";
+    case "int[]":
+      return "List[int]";
+    case "string[]":
+      return "List[str]";
+    case "int[][]":
+      return "List[List[int]]";
+  }
+}
+
+function javaType(t: BattleParamSpec["type"]): string {
+  switch (t) {
+    case "int":
+      return "int";
+    case "double":
+      return "double";
+    case "bool":
+      return "boolean";
+    case "string":
+      return "String";
+    case "int[]":
+      return "int[]";
+    case "string[]":
+      return "String[]";
+    case "int[][]":
+      return "int[][]";
+  }
+}
+
+function cppType(t: BattleParamSpec["type"], asParam = false): string {
+  switch (t) {
+    case "int":
+      return "int";
+    case "double":
+      return "double";
+    case "bool":
+      return "bool";
+    case "string":
+      return asParam ? "string" : "string";
+    case "int[]":
+      return asParam ? "vector<int>&" : "vector<int>";
+    case "string[]":
+      return asParam ? "vector<string>&" : "vector<string>";
+    case "int[][]":
+      return asParam ? "vector<vector<int>>&" : "vector<vector<int>>";
+  }
+}
+
+function cParamDecl(p: BattleParamSpec): string {
+  switch (p.type) {
+    case "int":
+      return `int ${p.name}`;
+    case "double":
+      return `double ${p.name}`;
+    case "bool":
+      return `bool ${p.name}`;
+    case "string":
+      return `char* ${p.name}`;
+    case "int[]":
+      return `int* ${p.name}, int ${p.name}Size`;
+    default:
+      return `int ${p.name}`;
+  }
+}
+
+function cReturnType(t: BattleParamSpec["type"]): string {
+  switch (t) {
+    case "double":
+      return "double";
+    case "bool":
+      return "bool";
+    case "string":
+      return "char*";
+    case "int[]":
+      return "int*";
+    default:
+      return "int";
+  }
+}
 
 function buildStarterCode(
   functionName = "solve",
-  params: string[] = [],
+  params: BattleParamSpec[] = [],
+  returnType: BattleParamSpec["type"] = "int",
   customTemplates: Record<string, string> = {}
 ): Record<string, string> {
   const fn = functionName.trim() || "solve";
-  const paramList = params.length > 0 ? params.join(", ") : "";
+  const jsParams = params.map((p) => p.name).join(", ");
+  const tsParams = params.map((p) => `${p.name}: ${tsType(p.type)}`).join(", ");
+  const pyParams = params.map((p) => `${p.name}: ${pyType(p.type)}`).join(", ");
+  const javaParams = params.map((p) => `${javaType(p.type)} ${p.name}`).join(", ");
+  const cppParams = params.map((p) => `${cppType(p.type, true)} ${p.name}`).join(", ");
+  const cParamsList = params.map(cParamDecl);
+  if (returnType === "int[]") cParamsList.push("int* returnSize");
 
   return {
-    javascript: customTemplates.javascript || `class Solution {\n    ${fn}(${paramList}) {\n        // Write your code here\n    }\n}`,
-    typescript: customTemplates.typescript || `class Solution {\n    ${fn}(${paramList}): any {\n        // Write your code here\n    }\n}`,
-    python: customTemplates.python || `class Solution:\n    def ${fn}(self${paramList ? ", " + paramList : ""}):\n        # Write your code here\n        pass`,
-    java: customTemplates.java || `class Solution {\n    public Object ${fn}(${params.map(p => `Object ${p}`).join(", ")}) {\n        // Write your code here\n        return null;\n    }\n}`,
-    cpp: customTemplates.cpp || `class Solution {\npublic:\n    void ${fn}(${paramList}) {\n        // Write your code here\n    }\n};`,
-    c: customTemplates.c || `void ${fn}(${paramList}) {\n    // Write your code here\n}`,
+    javascript:
+      customTemplates.javascript ||
+      `class Solution {\n    ${fn}(${jsParams}) {\n        // Write your code here\n    }\n}`,
+    typescript:
+      customTemplates.typescript ||
+      `class Solution {\n    ${fn}(${tsParams}): ${tsType(returnType)} {\n        // Write your code here\n    }\n}`,
+    python:
+      customTemplates.python ||
+      `class Solution:\n    def ${fn}(self${pyParams ? ", " + pyParams : ""}) -> ${pyType(returnType)}:\n        # Write your code here\n        pass`,
+    java:
+      customTemplates.java ||
+      `class Solution {\n    public ${javaType(returnType)} ${fn}(${javaParams}) {\n        // Write your code here\n    }\n}`,
+    cpp:
+      customTemplates.cpp ||
+      `class Solution {\npublic:\n    ${cppType(returnType, false)} ${fn}(${cppParams}) {\n        // Write your code here\n    }\n};`,
+    c:
+      customTemplates.c ||
+      `${cReturnType(returnType)} ${fn}(${cParamsList.join(", ")}) {\n    // Write your code here\n}`,
   };
 }
 
-export async function generateBattleProblem(prompt: string): Promise<{ problem: string; startingCode: Record<string, string> }> {
+function sanitizeTestSuite(
+  functionName: string,
+  rawParams: any,
+  rawReturnType: any,
+  rawCases: any
+): BattleTestSuite {
+  const params: BattleParamSpec[] = Array.isArray(rawParams)
+    ? rawParams.map((p: any, idx: number) =>
+        typeof p === "string"
+          ? { name: p, type: "int" }
+          : { name: String(p?.name || `arg${idx}`), type: normalizeParamType(p?.type) }
+      )
+    : [];
+
+  const returnType = normalizeParamType(rawReturnType);
+
+  const cases: BattleTestCase[] = Array.isArray(rawCases)
+    ? rawCases
+        .filter((c: any) => c && typeof c.input === "object" && c.input !== null && "expectedOutput" in c)
+        .map((c: any, idx: number) => ({
+          id: idx + 1,
+          input: c.input,
+          expectedOutput: c.expectedOutput,
+          isHidden: typeof c.isHidden === "boolean" ? c.isHidden : idx >= 3,
+        }))
+    : [];
+
+  return {
+    functionName: functionName || "solve",
+    params,
+    returnType,
+    cases,
+  };
+}
+
+export async function generateBattleProblem(
+  prompt: string
+): Promise<{ problem: string; startingCode: Record<string, string>; testCases: BattleTestSuite }> {
   const { client, model } = getGroqClient();
 
   const systemPrompt = `You are an expert algorithm problem creator.
 The user will provide a problem idea (e.g. "${prompt}").
-Create a concise, direct LeetCode-style problem description.
+Create a concise, direct LeetCode-style problem description AND structured test cases.
 DO NOT add fictional stories or flavor text.
 Include:
 - Direct objective
 - Input constraints
-- 2 concise Example cases (Input, Output, Explanation)
+- 2 or 3 Example cases in the markdown
+
+Supported parameter/return types ONLY: "int", "double", "bool", "string", "int[]", "string[]", "int[][]".
+Generate 6 testCases: first 3 with "isHidden": false (matching the examples), next 3 with "isHidden": true (edge cases).
+Every testCase "input" object keys MUST match the exact param names.
 
 Respond STRICTLY with JSON in this format:
 {
   "problem": "markdown string of the problem description",
   "functionName": "methodNameInCamelCase",
-  "params": ["param1", "param2"]
+  "params": [{"name": "nums", "type": "int[]"}, {"name": "target", "type": "int"}],
+  "returnType": "int[]",
+  "testCases": [
+    {"input": {"nums": [2,7,11,15], "target": 9}, "expectedOutput": [0,1], "isHidden": false}
+  ]
 }`;
 
   try {
@@ -367,7 +577,7 @@ Respond STRICTLY with JSON in this format:
         ],
         model,
         temperature: 0.2,
-        max_tokens: 1000,
+        max_tokens: 1400,
         response_format: { type: "json_object" },
       });
 
@@ -375,28 +585,50 @@ Respond STRICTLY with JSON in this format:
       return parseJsonPayload<{
         problem?: string;
         functionName?: string;
-        params?: string[];
+        params?: any[];
+        returnType?: string;
+        testCases?: any[];
         startingCode?: Record<string, string>;
       }>(text);
     }, 1);
 
-    const fnName = response.functionName || "solve";
-    const params = Array.isArray(response.params) ? response.params : [];
-    const startingCode = buildStarterCode(fnName, params, response.startingCode || {});
+    const suite = sanitizeTestSuite(
+      response.functionName || "solve",
+      response.params,
+      response.returnType,
+      response.testCases
+    );
+
+    if (suite.cases.length === 0) {
+      throw new Error("Generated problem missing valid testCases");
+    }
+
+    const startingCode = buildStarterCode(
+      suite.functionName,
+      suite.params,
+      suite.returnType,
+      response.startingCode || {}
+    );
 
     return {
       problem: response.problem || "Could not generate problem.",
       startingCode,
+      testCases: suite,
     };
   } catch (error: any) {
     const isRateLimit = error?.status === 429 || error?.message?.includes("Rate limit");
     console.warn(`[BattleProblem] Groq generation failed (rate limit: ${isRateLimit}):`, error.message);
 
-    // Fall back to a verified algorithm challenge so the battle session does not break
     const fallback = FALLBACK_BATTLE_PROBLEMS[Math.floor(Math.random() * FALLBACK_BATTLE_PROBLEMS.length)];
     return {
       problem: fallback.problem,
-      startingCode: buildStarterCode(fallback.functionName, fallback.params),
+      startingCode: buildStarterCode(fallback.functionName, fallback.params, fallback.returnType),
+      testCases: {
+        functionName: fallback.functionName,
+        params: fallback.params,
+        returnType: fallback.returnType,
+        cases: fallback.testCases,
+      },
     };
   }
 }
@@ -407,13 +639,21 @@ export type BattleEvaluation = {
     userId: string;
     rank: number;
     score: number;
+    qualityBonus?: number;
     feedback: string;
   }[];
 };
 
 export async function evaluateBattleSubmissions(
   problem: string,
-  submissions: { userId: string; code: string; language: string }[]
+  submissions: {
+    userId: string;
+    code: string;
+    language: string;
+    testPassed?: number;
+    testTotal?: number;
+    executionTimeMs?: number;
+  }[]
 ): Promise<BattleEvaluation> {
   const prompt = `You are an expert programming contest judge.
 Here is the problem:
@@ -421,11 +661,18 @@ Here is the problem:
 ${problem}
 ---
 Submissions:
-${submissions.map(s => `User ${s.userId} (${s.language}):\n\`\`\`${s.language}\n${s.code}\n\`\`\``).join('\n')}
+${submissions
+  .map(
+    (s) =>
+      `User ${s.userId} (${s.language})${
+        s.testTotal ? ` [Test Cases: ${s.testPassed}/${s.testTotal} passed in ${s.executionTimeMs}ms]` : ""
+      }:\n\`\`\`${s.language}\n${s.code}\n\`\`\``
+  )
+  .join("\n")}
 
-Evaluate each submission based on correctness, time/space complexity, and code quality.
-Rank them from 1 to N. Score 0-100. Provide concise feedback for each.
-Provide an optimal solution in Python or C++.
+Evaluate each submission based on time/space complexity, algorithm elegance, and code quality.
+Give each user a "qualityBonus" from 0 to 10 (where 10 = optimal complexity & clean code, 0 = brute force or broken), and a "score" from 0 to 100.
+Provide concise feedback for each and an optimal solution in Python or C++.
 Respond strictly with JSON:
 {
   "optimalSolution": "complete clean code",
@@ -434,6 +681,7 @@ Respond strictly with JSON:
       "userId": "exact user id",
       "rank": 1,
       "score": 95,
+      "qualityBonus": 9,
       "feedback": "short feedback"
     }
   ]

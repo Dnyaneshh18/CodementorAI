@@ -16,6 +16,12 @@ export class DatabaseStorage implements IStorage {
     const pool = new pg.Pool({
       connectionString: process.env.DATABASE_URL,
     });
+
+    // Ensure optional battle test-case columns exist on existing databases
+    pool.query(`
+      ALTER TABLE battles ADD COLUMN IF NOT EXISTS test_cases json DEFAULT NULL;
+      ALTER TABLE battle_submissions ADD COLUMN IF NOT EXISTS test_results json DEFAULT NULL;
+    `).catch((err) => console.warn("Failed to ensure battle test columns:", err.message));
     
     this.sessionStore = new PostgresqlStore({
       pool,
