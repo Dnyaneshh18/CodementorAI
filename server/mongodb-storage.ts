@@ -1,12 +1,13 @@
 import { MongoClient, Db, Collection } from "mongodb";
 import { type User, type InsertUser, type CodeSubmission, type InsertCodeSubmission, type UserProgress, type InsertUserProgress, type ExecutionHistory, type InsertExecutionHistory, type LearningAnalytics, type InsertLearningAnalytics } from "@shared/schema";
-import { type IStorage } from "./storage";
+import { type AccountStorage } from "./storage";
 import session from "express-session";
 import createMemoryStore from "memorystore";
 
 const MemoryStore = createMemoryStore(session);
 
-export class MongoDBStorage implements IStorage {
+// Legacy account/history adapter; it does not implement battles or execution tracking.
+export class MongoDBStorage implements AccountStorage {
   private client: MongoClient;
   private db: Db;
   private users: Collection<User>;
@@ -157,6 +158,8 @@ export class MongoDBStorage implements IStorage {
       achievements: (progress.achievements as string[]) || [],
       totalExecutions: progress.totalExecutions || 0,
       successfulExecutions: progress.successfulExecutions || 0,
+      lastSuccessfulDay: progress.lastSuccessfulDay ?? null,
+      dailySuccesses: progress.dailySuccesses ?? 0,
       averageExecutionTime: progress.averageExecutionTime || 0,
       favoriteLanguage: progress.favoriteLanguage || null,
       lastActive: progress.lastActive || new Date()

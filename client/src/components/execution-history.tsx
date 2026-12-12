@@ -1,10 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { 
   Play, 
   Trash2, 
@@ -13,8 +11,7 @@ import {
   XCircle, 
   Code, 
   Terminal,
-  Calendar,
-  TrendingUp,
+  ArrowLeft,
   Activity,
   History
 } from "lucide-react";
@@ -25,7 +22,7 @@ interface ExecutionHistory {
   userId: string;
   code: string;
   language: string;
-  stdin: string;
+  stdin: string | null;
   output: string;
   error: string;
   exitCode: number;
@@ -43,8 +40,9 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
   const [selectedHistory, setSelectedHistory] = useState<ExecutionHistory | null>(null);
   const queryClient = useQueryClient();
 
-  const { data: history = [], isLoading, error } = useQuery({
+  const { data: history = [], isLoading, error } = useQuery<ExecutionHistory[]>({
     queryKey: ["/api/execution-history"],
+    staleTime: 0,
     queryFn: async () => {
       const res = await apiRequest("GET", "/api/execution-history");
       return await res.json();
@@ -55,16 +53,16 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
     mutationFn: async (id: string) => {
       await apiRequest("DELETE", `/api/execution-history/${id}`);
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/execution-history"] });
-      if (selectedHistory && !history.find((h: ExecutionHistory) => h.id === selectedHistory.id)) {
-        setSelectedHistory(null);
+    onSuccess: (_, id) => {
+      for (const key of ["/api/execution-history", "/api/progress", "/api/dashboard"]) {
+        void queryClient.invalidateQueries({ queryKey: [key] });
       }
+      if (selectedHistory?.id === id) setSelectedHistory(null);
     },
   });
 
   const handleReplay = (historyItem: ExecutionHistory) => {
-    onReplay(historyItem.code, historyItem.language, historyItem.stdin);
+    onReplay(historyItem.code, historyItem.language, historyItem.stdin ?? "");
   };
 
   const handleDelete = (id: string) => {
@@ -75,14 +73,9 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
 
   const getLanguageIcon = (language: string) => {
     const icons: Record<string, string> = {
-      javascript: "🟨",
-      typescript: "🔷",
-      python: "🐍",
-      java: "☕",
-      cpp: "⚙️",
-      c: "⚪"
+      javascript: "JS", typescript: "TS", python: "Py", java: "Java", cpp: "C++", c: "C",
     };
-    return icons[language] || "📄";
+    return icons[language] || "<>";
   };
 
   if (isLoading) {
@@ -122,24 +115,24 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
   }
 
   return (
-    <div className="h-[calc(100vh-8rem)] flex flex-col pt-4 animate-in fade-in duration-500">
+    <div className="h-full flex flex-col sm:pt-4 animate-in fade-in duration-500">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6 px-2">
+      <div className="flex flex-wrap gap-2 items-center justify-between mb-3 sm:mb-6 px-2">
         <div>
-          <h1 className="text-3xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-primary to-purple-400 flex items-center gap-3">
-            <History className="w-8 h-8 text-primary" />
+          <h1 className="text-xl sm:text-3xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-primary to-purple-400 flex items-center gap-3">
+            <History className="w-6 h-6 sm:w-8 sm:h-8 text-primary" />
             Execution Timeline
           </h1>
           <p className="text-muted-foreground mt-1">Review and replay your past code executions</p>
         </div>
-        <Badge variant="secondary" className="px-4 py-1.5 text-sm font-medium rounded-full shadow-inner bg-secondary/50 backdrop-blur-md border border-secondary">
+        <Badge variant="outline" className="px-3 py-1 text-sm font-medium bg-muted">
           {history.length} {history.length === 1 ? 'Run' : 'Runs'}
         </Badge>
       </div>
 
       <div className="flex flex-1 gap-6 min-h-0">
         {/* Left Column: List */}
-        <div className="w-1/3 flex flex-col bg-card/40 backdrop-blur-xl border border-border/50 rounded-2xl shadow-xl overflow-hidden relative">
+        <div className={`${selectedHistory ? "hidden lg:flex" : "flex"} w-full lg:w-1/3 min-w-0 flex-col bg-card/40 backdrop-blur-xl border border-border/50 rounded-2xl shadow-xl overflow-hidden relative`}>
           <div className="absolute inset-0 bg-gradient-to-br from-primary/5 via-transparent to-transparent opacity-50 pointer-events-none" />
           
           <div className="p-4 border-b border-border/50 bg-card/60 backdrop-blur-md z-10 flex-shrink-0">
@@ -149,13 +142,13 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
             </h2>
           </div>
 
-          <ScrollArea className="flex-1 z-10">
+          <div className="min-h-0 flex-1 overflow-y-auto z-10">
             <div className="p-3 space-y-3">
               {history.map((item: ExecutionHistory, index: number) => (
-                <div
+                <button type="button"
                   key={item.id}
                   onClick={() => setSelectedHistory(item)}
-                  className={`group relative p-4 rounded-xl cursor-pointer transition-all duration-300 border ${
+                  className={`group relative block w-full text-left p-4 rounded-xl cursor-pointer transition-all duration-300 border ${
                     selectedHistory?.id === item.id 
                       ? 'bg-primary/10 border-primary/50 shadow-[0_0_15px_rgba(var(--primary),0.15)] scale-[1.02]' 
                       : 'bg-card/50 border-transparent hover:border-border hover:bg-card hover:scale-[1.01]'
@@ -164,7 +157,7 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
                 >
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-3">
-                      <div className="text-2xl bg-background/50 w-10 h-10 rounded-lg flex items-center justify-center shadow-inner">
+                      <div className="text-sm font-mono font-semibold text-primary bg-background w-10 h-10 rounded-lg flex items-center justify-center shadow-inner">
                         {getLanguageIcon(item.language)}
                       </div>
                       <div>
@@ -187,24 +180,26 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
                   <div className="text-xs font-mono bg-background/60 p-2 rounded-lg text-muted-foreground truncate border border-border/30 group-hover:border-border/60 transition-colors">
                     {item.code.split('\n')[0].substring(0, 50) || '// Empty code'}
                   </div>
-                </div>
+                </button>
               ))}
             </div>
-          </ScrollArea>
+          </div>
         </div>
 
         {/* Right Column: Details */}
-        <div className="flex-1 flex flex-col bg-card/40 backdrop-blur-xl border border-border/50 rounded-2xl shadow-xl overflow-hidden relative">
+        <div className={`${selectedHistory ? "flex" : "hidden lg:flex"} min-w-0 flex-1 flex-col bg-card/40 backdrop-blur-xl border border-border/50 rounded-2xl shadow-xl overflow-hidden relative`}>
           {selectedHistory ? (
             <>
-              {/* Details Header */}
-              <div className="p-6 border-b border-border/50 bg-card/60 backdrop-blur-md flex items-center justify-between flex-shrink-0 z-10">
+              <Button variant="ghost" size="sm" className="self-start lg:hidden" onClick={() => setSelectedHistory(null)}>
+                <ArrowLeft /> All runs
+              </Button>
+              <div className="p-3 sm:p-5 border-b border-border/50 bg-card/60 backdrop-blur-md flex flex-wrap gap-3 items-center justify-between shrink-0 z-10">
                 <div className="flex items-center gap-4">
-                  <div className="text-4xl bg-background/50 w-14 h-14 rounded-xl flex items-center justify-center shadow-inner">
+                  <div className="text-lg font-mono font-semibold text-primary bg-background w-14 h-14 rounded-xl hidden sm:flex items-center justify-center shadow-inner">
                     {getLanguageIcon(selectedHistory.language)}
                   </div>
                   <div>
-                    <h2 className="text-xl font-bold capitalize flex items-center gap-2">
+                    <h2 className="text-base sm:text-xl font-bold capitalize flex flex-wrap items-center gap-2">
                       {selectedHistory.language} Execution
                       {selectedHistory.success ? (
                         <Badge variant="outline" className="bg-emerald-500/10 text-emerald-500 border-emerald-500/20">Success</Badge>
@@ -218,7 +213,7 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
                   </div>
                 </div>
 
-                <div className="flex gap-3">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     variant="outline"
                     className="hover:bg-primary hover:text-primary-foreground hover:border-primary transition-all duration-300 shadow-sm"
@@ -237,25 +232,25 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
               </div>
 
               {/* Details Content */}
-              <ScrollArea className="flex-1 z-10 p-6">
+              <div className="min-h-0 flex-1 overflow-auto z-10 p-3 sm:p-6">
                 <div className="space-y-6 max-w-4xl mx-auto pb-6">
                   {/* Stats Grid */}
-                  <div className="grid grid-cols-3 gap-4">
-                    <div className="bg-background/50 border border-border/50 rounded-xl p-4 flex flex-col gap-1 items-center justify-center shadow-inner">
+                  <div className="grid grid-cols-3 gap-1 sm:gap-4">
+                    <div className="bg-background/50 border border-border/50 rounded-xl p-2 sm:p-4 flex flex-col gap-1 items-center [overflow-wrap:anywhere] text-center justify-center shadow-inner">
                       <span className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">Exit Code</span>
-                      <span className={`text-2xl font-bold ${selectedHistory.exitCode === 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      <span className={`text-base sm:text-2xl font-bold ${selectedHistory.exitCode === 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                         {selectedHistory.exitCode}
                       </span>
                     </div>
-                    <div className="bg-background/50 border border-border/50 rounded-xl p-4 flex flex-col gap-1 items-center justify-center shadow-inner">
+                    <div className="bg-background/50 border border-border/50 rounded-xl p-2 sm:p-4 flex flex-col gap-1 items-center [overflow-wrap:anywhere] text-center justify-center shadow-inner">
                       <span className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">Execution Time</span>
-                      <span className="text-2xl font-bold text-blue-400">
+                      <span className="text-base sm:text-2xl font-bold text-blue-400">
                         {selectedHistory.executionTime}ms
                       </span>
                     </div>
-                    <div className="bg-background/50 border border-border/50 rounded-xl p-4 flex flex-col gap-1 items-center justify-center shadow-inner">
+                    <div className="bg-background/50 border border-border/50 rounded-xl p-2 sm:p-4 flex flex-col gap-1 items-center [overflow-wrap:anywhere] text-center justify-center shadow-inner">
                       <span className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">Memory</span>
-                      <span className="text-2xl font-bold text-amber-400">
+                      <span className="text-base sm:text-2xl font-bold text-amber-400">
                         {selectedHistory.memoryUsage || 'N/A'} <span className="text-sm">KB</span>
                       </span>
                     </div>
@@ -279,7 +274,7 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
                       <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
                         Standard Input
                       </h3>
-                      <pre className="p-4 bg-background/50 border border-border/50 rounded-xl text-sm font-mono text-gray-300 whitespace-pre-wrap shadow-inner">
+                      <pre className="p-4 bg-background/50 border border-border/50 rounded-xl text-sm font-mono text-foreground whitespace-pre-wrap break-words shadow-inner">
                         {selectedHistory.stdin}
                       </pre>
                     </div>
@@ -290,7 +285,7 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
                     <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
                       Standard Output
                     </h3>
-                    <pre className="p-4 bg-[#0d1117] border border-border/50 rounded-xl text-sm font-mono text-green-400 whitespace-pre-wrap shadow-inner min-h-[100px]">
+                    <pre className="p-4 bg-[#0d1117] border border-border/50 rounded-xl text-sm font-mono text-green-400 whitespace-pre-wrap break-words shadow-inner min-h-[100px]">
                       {selectedHistory.output || 'No output produced.'}
                     </pre>
                   </div>
@@ -301,13 +296,13 @@ export function ExecutionHistory({ onReplay }: ExecutionHistoryProps) {
                       <h3 className="text-sm font-semibold text-rose-500 uppercase tracking-wider">
                         Standard Error
                       </h3>
-                      <pre className="p-4 bg-rose-950/30 border border-rose-500/30 rounded-xl text-sm font-mono text-rose-400 whitespace-pre-wrap shadow-inner overflow-x-auto">
+                      <pre className="p-4 bg-rose-950/30 border border-rose-500/30 rounded-xl text-sm font-mono text-rose-200 whitespace-pre-wrap break-words shadow-inner overflow-x-auto">
                         {selectedHistory.error}
                       </pre>
                     </div>
                   )}
                 </div>
-              </ScrollArea>
+              </div>
             </>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground p-8 opacity-60">

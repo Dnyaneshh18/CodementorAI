@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, json, integer, boolean, real, bigint } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, json, integer, boolean, real, bigint, date } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -51,6 +51,8 @@ export const userProgress = pgTable("user_progress", {
   achievements: json("achievements").$type<string[]>().default([]),
   totalExecutions: integer("total_executions").notNull().default(0),
   successfulExecutions: integer("successful_executions").notNull().default(0),
+  lastSuccessfulDay: date("last_successful_day"),
+  dailySuccesses: integer("daily_successes").notNull().default(0),
   averageExecutionTime: real("average_execution_time").notNull().default(0),
   favoriteLanguage: text("favorite_language"),
   lastActive: timestamp("last_active").notNull().defaultNow(),
@@ -220,9 +222,11 @@ export type InsertUserProgress = z.infer<typeof insertUserProgressSchema>;
 export type UserProgress = typeof userProgress.$inferSelect;
 export type InsertLearningAnalytics = z.infer<typeof insertLearningAnalyticsSchema>;
 export type LearningAnalytics = typeof learningAnalytics.$inferSelect;
-export type InsertBattle = z.infer<typeof insertBattleSchema>;
+// Drizzle's insert type retains the declared JSON column shapes; the generated
+// Zod schemas otherwise widen test suites, submissions and solutions to JSON.
+export type InsertBattle = Omit<typeof battles.$inferInsert, "id" | "createdAt" | "startedAt" | "endedAt" | "status">;
 export type Battle = typeof battles.$inferSelect;
 export type InsertBattleParticipant = z.infer<typeof insertBattleParticipantSchema>;
 export type BattleParticipant = typeof battleParticipants.$inferSelect;
-export type InsertBattleSubmission = z.infer<typeof insertBattleSubmissionSchema>;
+export type InsertBattleSubmission = Omit<typeof battleSubmissions.$inferInsert, "id" | "submittedAt">;
 export type BattleSubmission = typeof battleSubmissions.$inferSelect;

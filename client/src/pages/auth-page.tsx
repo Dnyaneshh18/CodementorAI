@@ -38,7 +38,7 @@ export default function AuthPage() {
   return (
     <div className="min-h-screen bg-background flex">
       {/* Left side - Authentication Form */}
-      <div className="flex-1 flex items-center justify-center p-8">
+      <div className="min-w-0 flex-1 flex items-center justify-center p-4 sm:p-8">
         <div className="w-full max-w-md space-y-8 animate-slide-in-up">
           <div className="text-center">
             <div className="flex items-center justify-center w-16 h-16 bg-primary/20 rounded-xl mx-auto mb-4">

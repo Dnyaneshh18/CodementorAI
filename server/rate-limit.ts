@@ -19,62 +19,45 @@ setInterval(() => {
   }
 }, 60_000).unref();
 
-export function createRateLimiter(opts: RateLimitOptions) {
-  const {
-    keyPrefix,
-    windowSeconds,
-    maxRequests,
-    keyBy = "ip",
-    message = "Too many requests. Please slow down and try again shortly.",
-  } = opts;
+export async function consumeRateLimit(opts: RateLimitOptions, req: Request, res?: Response) {
+  const { keyPrefix, windowSeconds, maxRequests, keyBy = "ip" } = opts;
+  const identifier = keyBy === "user" && req.user?.id
+    ? `u:${req.user.id}`
+    : `ip:${req.ip || req.socket.remoteAddress || "unknown"}`;
+  const key = `rl:${keyPrefix}:${identifier}`;
+  const redis = getRedisClient();
+  const allowed = (count: number) => {
+    res?.setHeader("X-RateLimit-Limit", String(maxRequests));
+    res?.setHeader("X-RateLimit-Remaining", String(Math.max(0, maxRequests - count)));
+    return count <= maxRequests;
+  };
 
-  return async (req: Request, res: Response, next: NextFunction) => {
-    const identifier =
-      keyBy === "user" && (req as any).user?.id
-        ? `u:${(req as any).user.id}`
-        : `ip:${req.ip || req.socket.remoteAddress || "unknown"}`;
-
-    const key = `rl:${keyPrefix}:${identifier}`;
-    const redis = getRedisClient();
-
+  if (redis && redis.status === "ready") {
     try {
-      if (redis && redis.status === "ready") {
-        const count = await redis.incr(key);
-        if (count === 1) {
-          await redis.expire(key, windowSeconds);
-        }
+      const count = await redis.incr(key);
+      if (count === 1) await redis.expire(key, windowSeconds);
+      if (res) {
         const ttl = await redis.ttl(key);
-        res.setHeader("X-RateLimit-Limit", String(maxRequests));
-        res.setHeader("X-RateLimit-Remaining", String(Math.max(0, maxRequests - count)));
         if (ttl > 0) res.setHeader("X-RateLimit-Reset", String(ttl));
-
-        if (count > maxRequests) {
-          return res.status(429).json({ message });
-        }
-        return next();
       }
-    } catch (err: any) {
-      console.warn(`[RateLimit] Redis fallback (${keyPrefix}):`, err.message);
+      return allowed(count);
+    } catch (err) {
+      console.warn(`[RateLimit] Redis fallback (${keyPrefix}):`, err);
     }
+  }
 
-    // In-memory fallback when Redis is not configured or unavailable
-    const now = Date.now();
-    const existing = memoryBuckets.get(key);
-    if (!existing || existing.resetAt <= now) {
-      memoryBuckets.set(key, { count: 1, resetAt: now + windowSeconds * 1000 });
-      res.setHeader("X-RateLimit-Limit", String(maxRequests));
-      res.setHeader("X-RateLimit-Remaining", String(maxRequests - 1));
-      return next();
-    }
+  const now = Date.now();
+  let bucket = memoryBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    bucket = { count: 0, resetAt: now + windowSeconds * 1000 };
+    memoryBuckets.set(key, bucket);
+  }
+  return allowed(++bucket.count);
+}
 
-    existing.count += 1;
-    res.setHeader("X-RateLimit-Limit", String(maxRequests));
-    res.setHeader("X-RateLimit-Remaining", String(Math.max(0, maxRequests - existing.count)));
-
-    if (existing.count > maxRequests) {
-      return res.status(429).json({ message });
-    }
-
-    next();
+export function createRateLimiter(opts: RateLimitOptions) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    if (await consumeRateLimit(opts, req, res)) return next();
+    res.status(429).json({ message: opts.message ?? "Too many requests. Please slow down and try again shortly." });
   };
 }

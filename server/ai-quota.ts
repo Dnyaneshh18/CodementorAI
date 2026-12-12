@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { db } from "./db";
 import { getRedisClient } from "./redis";
 
-const DEFAULT_DAILY_LIMIT = Math.max(1, parseInt(process.env.AI_DAILY_LIMIT || "10", 10));
+const DEFAULT_DAILY_LIMIT = Math.max(1, parseInt(process.env.AI_DAILY_LIMIT || "3", 10));
 let quotaTableReady = false;
 
 async function ensureQuotaTable(): Promise<void> {

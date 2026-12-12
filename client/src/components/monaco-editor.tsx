@@ -34,7 +34,7 @@ export function MonacoEditor({ code, language, onChange, options = {} }: MonacoE
       lineNumbers: 'on' as const,
       glyphMargin: false,
       folding: false,
-      lineDecorationsWidth: 0,
+      lineDecorationsWidth: 10,
       lineNumbersMinChars: 3,
       ...options
     };
@@ -60,6 +60,10 @@ export function MonacoEditor({ code, language, onChange, options = {} }: MonacoE
     };
   }, []);
 
+  useEffect(() => {
+    editorRef.current?.updateOptions({ minimap: { enabled: !!options.minimap?.enabled } });
+  }, [options.minimap?.enabled]);
+
   // Update language when it changes
   useEffect(() => {
     if (editorRef.current) {
@@ -82,8 +86,8 @@ export function MonacoEditor({ code, language, onChange, options = {} }: MonacoE
     <div className="h-full rounded-md overflow-hidden bg-[hsl(240,10%,5%)]">
       <div className="h-full flex flex-col">
         {/* Editor Header */}
-        <div className="flex items-center justify-between p-3 bg-[hsl(240,10%,8%)] border-b border-border/20">
-          <span className="text-xs text-muted-foreground">{
+        <div className="flex items-center justify-between p-3 bg-[hsl(240,10%,8%)] border-b border-slate-700">
+          <span className="text-xs text-slate-300">{
             (() => {
               const map: Record<string, string> = {
                 javascript: 'main.js',
@@ -104,7 +108,7 @@ export function MonacoEditor({ code, language, onChange, options = {} }: MonacoE
         </div>
         
         {/* Editor Content */}
-        <div ref={containerRef} className="flex-1" data-testid="monaco-editor-container" />
+        <div ref={containerRef} className="min-h-0 min-w-0 flex-1" data-testid="monaco-editor-container" />
       </div>
     </div>
   );

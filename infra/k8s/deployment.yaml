@@ -17,6 +17,9 @@ spec:
           image: codementor/api:latest
           ports:
             - containerPort: 5000
+          env:
+            - name: EXECUTION_BACKEND
+              value: redis
           envFrom:
             - secretRef:
                 name: codementor-env
@@ -66,7 +69,14 @@ spec:
       containers:
         - name: worker
           image: codementor/worker:latest
+          env:
+            - name: EXECUTION_WORKER_BACKEND
+              valueFrom:
+                secretKeyRef:
+                  name: codementor-env
+                  key: EXECUTION_WORKER_BACKEND
           securityContext:
+            runAsUser: 1000
             runAsNonRoot: true
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: false

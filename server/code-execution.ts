@@ -1,9 +1,12 @@
-import { spawn, ChildProcess } from "child_process";
-import { writeFileSync, unlinkSync, existsSync, mkdirSync } from "fs";
-import { join } from "path";
-import { randomUUID } from "crypto";
-import os from "os";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { addAbortSignal, type Readable } from "node:stream";
 import * as esbuild from "esbuild";
+import { enqueueExecution } from "./execution-queue";
 
 export interface ExecutionResult {
   output: string;
@@ -13,393 +16,252 @@ export interface ExecutionResult {
   memoryUsage?: number;
 }
 
+export interface InteractiveSession {
+  stdin: Readable;
+  signal: AbortSignal;
+  onData: (type: "output" | "stderr" | "status", data: string) => void;
+}
+
+// A string is a complete, non-interactive submission. A stream stays open until
+// EOF, cancellation or process exit, including while the program is compiling.
+export type ExecutionInput = string | InteractiveSession;
+
+const TIME_LIMIT_MS = 30_000;
+const OUTPUT_LIMIT = 1024 * 1024;
+const judge0Languages = { javascript: 63, python: 71, typescript: 74, c: 50, cpp: 54, java: 62 };
+type Language = keyof typeof judge0Languages;
+
+export function normalizeLanguage(name: string): Language | undefined {
+  const lang = name.toLowerCase();
+  switch (lang) {
+    case "js": return "javascript";
+    case "ts": return "typescript";
+    case "py": return "python";
+    case "c++": return "cpp";
+    default: return Object.hasOwn(judge0Languages, lang) ? lang as Language : undefined;
+  }
+}
+
+interface Program {
+  source: string;
+  filename: string;
+  image: string;
+  compile?: string[];
+  run: string[];
+}
+
+// Node's piped stdin can keep a process alive even after readline.close().
+// Release a paused pipe, but keep an active reader alive for the next question.
+// A preload keeps the user's source, line numbers and module entry point intact.
+const nodeConsole = `
+  process.stdin.on("pause", () => process.stdin.unref?.());
+  process.stdin.on("resume", () => process.stdin.ref?.());
+`;
+
+// Local and container runs use exactly the same source preparation and commands.
+async function prepareProgram(code: string, language: Language, docker: boolean, interactive: boolean): Promise<Program> {
+  switch (language) {
+    case "javascript":
+    case "typescript": {
+      const source = language === "typescript"
+        ? (await esbuild.transform(code, { loader: "ts", format: "cjs", sourcefile: "main.ts" })).code
+        : code;
+      const args = interactive ? ["--import", `data:text/javascript,${encodeURIComponent(nodeConsole)}`] : [];
+      return { source, filename: "main.cjs", image: "node:20-alpine", run: ["node", ...args, "main.cjs"] };
+    }
+    case "python": {
+      const python = !docker && process.platform === "win32" ? "python" : "python3";
+      return { source: code, filename: "main.py", image: "python:3.12-alpine", run: [python, "-u", "main.py"] };
+    }
+    case "java": {
+      const declared = code.match(/\bpublic\s+(?:(?:final|abstract)\s+)*class\s+([\w$]+)/)
+        ?? code.match(/\bclass\s+([\w$]+)/);
+      const name = declared?.[1] ?? "Main";
+      const source = declared ? code : `public class Main { public static void main(String[] args) {\n${code}\n} }`;
+      return {
+        source, filename: `${name}.java`, image: "eclipse-temurin:17-jdk-alpine",
+        compile: ["javac", "-encoding", "UTF-8", `${name}.java`], run: ["java", "-cp", ".", name],
+      };
+    }
+    case "c":
+    case "cpp": {
+      const filename = `main.${language}`;
+      const binary = !docker && process.platform === "win32" ? "program.exe" : "program";
+      const run = [`./${binary}`];
+      // With piped stdin, libc otherwise buffers prompts until after scanf returns.
+      if (language === "c" && interactive && (docker || existsSync("/usr/bin/stdbuf"))) run.unshift("stdbuf", "-o0");
+      return {
+        source: code, filename, image: "gcc:13",
+        compile: [language === "cpp" ? "g++" : "gcc", "-O2", filename, "-o", binary, "-lm"], run,
+      };
+    }
+  }
+}
+
+function emit(input: ExecutionInput, type: Parameters<InteractiveSession["onData"]>[0], data: string) {
+  if (typeof input !== "string" && data) input.onData(type, data);
+}
+
+function runCommand(
+  command: string[], cwd: string | undefined, input: ExecutionInput, signal: AbortSignal, prefix = ""
+): Promise<ExecutionResult> {
+  return new Promise((resolve) => {
+    signal.throwIfAborted();
+    const started = Date.now();
+    const [executable, ...args] = command;
+    const child = spawn(executable, args, {
+      cwd, signal, killSignal: "SIGKILL", stdio: "pipe",
+      // Submitted code must not inherit the API's database and provider settings.
+      env: cwd ? {
+        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, JAVA_HOME: process.env.JAVA_HOME,
+        LANG: "C.UTF-8", HOME: cwd, TMPDIR: cwd, TEMP: cwd, TMP: cwd,
+      } : process.env,
+    });
+    let output = "";
+    let error = "";
+    let failure = "";
+    const receive = (type: "output" | "stderr", data: string) => {
+      if (failure) return;
+      if (output.length + error.length + data.length > OUTPUT_LIMIT) {
+        failure = "Output limit exceeded.";
+        child.kill("SIGKILL");
+        return;
+      }
+      if (type === "output") output += data;
+      else error += data;
+      emit(input, type, data);
+    };
+    child.stdout.setEncoding("utf8").on("data", (data) => receive("output", data));
+    child.stderr.setEncoding("utf8").on("data", (data) => receive("stderr", data));
+    child.on("error", (err) => { failure = err.message; });
+    // Programs may exit without reading all of their input (EPIPE).
+    child.stdin.on("error", () => {});
+    if (prefix) child.stdin.write(prefix);
+    if (typeof input === "string") child.stdin.end(input);
+    else input.stdin.pipe(child.stdin);
+
+    child.once("close", (code, killedBy) => {
+      if (typeof input !== "string") input.stdin.unpipe(child.stdin);
+      if (signal.aborted) failure = signal.reason.message;
+      if (!failure && killedBy) failure = `Process terminated (${killedBy}).`;
+      if (failure) {
+        error += `\n${failure}`;
+        emit(input, "stderr", `\n${failure}\n`);
+      }
+      resolve({
+        output: output.trim(), error: error.trim(), exitCode: failure ? 1 : (code ?? 1),
+        executionTime: Date.now() - started,
+      });
+    });
+  });
+}
+
+async function executeLocal(program: Program, input: ExecutionInput, signal: AbortSignal) {
+  // Identically named Java classes and binaries in concurrent runs cannot collide.
+  const cwd = await mkdtemp(join(tmpdir(), "codementor-"));
+  try {
+    await writeFile(join(cwd, program.filename), program.source);
+    if (program.compile) {
+      emit(input, "status", "Compiling...\n");
+      const compiled = await runCommand(program.compile, cwd, "", signal);
+      if (compiled.exitCode !== 0) {
+        const error = `Compilation Error:\n${compiled.error || compiled.output}`;
+        emit(input, "stderr", error);
+        return { ...compiled, error };
+      }
+    }
+    return await runCommand(program.run, cwd, input, signal);
+  } finally {
+    await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+async function executeDocker(program: Program, input: ExecutionInput, signal: AbortSignal) {
+  // A sibling Docker daemon cannot bind-mount files in the worker's filesystem.
+  // Send one encoded source line, followed by the program's own (possibly live) stdin.
+  const name = `codementor-${randomUUID()}`;
+  const args = [
+    "docker", "run", "--rm", "-i", "--name", name, "--network=none", "--cpus=0.5",
+    "--memory=256m", "--pids-limit=64", "--read-only", "--tmpfs", "/tmp:rw,exec,size=64m",
+    "--workdir", "/tmp", program.image, "sh", "-c",
+  ];
+  const script = [
+    'IFS= read -r src', 'printf %s "$src" | base64 -d > "$1"', 'shift',
+    ...(program.compile ? [
+      program.compile.map((_, i) => `"$${i + 1}"`).join(" ") + " </dev/null", `shift ${program.compile.length}`,
+    ] : []),
+    'exec "$@"',
+  ].join(" && ");
+  args.push(script, "sh", program.filename, ...(program.compile ?? []), ...program.run);
+  try {
+    return await runCommand(args, undefined, input, signal, Buffer.from(program.source).toString("base64") + "\n");
+  } finally {
+    if (signal.aborted) spawn("docker", ["rm", "-f", name], { stdio: "ignore" }).on("error", () => {});
+  }
+}
+
+async function executeJudge0(code: string, language: Language, input: ExecutionInput, signal: AbortSignal) {
+  const baseUrl = process.env.JUDGE0_URL?.replace(/\/$/, "");
+  if (!baseUrl) throw new Error("JUDGE0_URL is required for the Judge0 backend.");
+  let stdin = "";
+  if (typeof input === "string") stdin = input;
+  else {
+    // Judge0 accepts a complete input, not a stream. Never silently run locally.
+    input.onData("status", "Judge0: enter any input, then send EOF to run.\n");
+    for await (const chunk of addAbortSignal(signal, input.stdin)) stdin += chunk;
+  }
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (process.env.JUDGE0_API_KEY) headers["X-Auth-Token"] = process.env.JUDGE0_API_KEY;
+  const res = await fetch(`${baseUrl}/submissions?base64_encoded=false&wait=true`, {
+    method: "POST", headers, signal,
+    body: JSON.stringify({
+      source_code: code, language_id: judge0Languages[language], stdin,
+      cpu_time_limit: 5, wall_time_limit: 15, memory_limit: 262144,
+    }),
+  });
+  if (!res.ok) throw new Error(`Judge0 request failed (${res.status}).`);
+  const data = await res.json();
+  const success = data.status?.id === 3;
+  const output = (data.stdout || "").trim();
+  const error = [data.compile_output, data.stderr, !success && data.status?.description].filter(Boolean).join("\n").trim();
+  emit(input, "output", output);
+  emit(input, "stderr", error);
+  return {
+    output, error, exitCode: success ? 0 : 1, memoryUsage: data.memory ?? undefined,
+    executionTime: Math.round(Number(data.time) * 1000),
+  };
+}
+
 export class CodeExecutionService {
-  private tempDir = join(os.tmpdir(), "codementor");
-
-  constructor() {
-    // Ensure temp directory exists
-    try {
-      mkdirSync(this.tempDir, { recursive: true });
-    } catch (error) {
-      // Directory might already exist
-    }
-  }
-
-  async executeCode(code: string, language: string, stdin?: string): Promise<ExecutionResult> {
-    const startTime = Date.now();
-    const id = randomUUID();
+  async executeCode(code: string, language: string, input: ExecutionInput = ""): Promise<ExecutionResult> {
     const backend = (process.env.EXECUTION_BACKEND || "local").toLowerCase();
-
-    if (backend === "judge0" && process.env.JUDGE0_URL) {
-      return await this.executeViaJudge0(code, language, stdin, startTime);
-    }
-    if (backend === "docker") {
-      return await this.executeViaDocker(code, language, id, stdin, startTime);
-    }
-    
-    try {
-      switch (language.toLowerCase()) {
-        case "javascript":
-        case "js":
-          return await this.executeJavaScript(code, id, stdin);
-        case "python":
-        case "py":
-          return await this.executePython(code, id, stdin);
-        case "java":
-          return await this.executeJava(code, id, stdin);
-        case "cpp":
-        case "c++":
-          return await this.executeCpp(code, id, stdin);
-        case "c":
-          return await this.executeC(code, id, stdin);
-        case "typescript":
-        case "ts":
-          return await this.executeTypeScript(code, id, stdin);
-        default:
-          throw new Error(`Unsupported language: ${language}`);
-      }
-    } catch (error) {
-      return {
-        output: "",
-        error: (error as Error).message,
-        exitCode: 1,
-        executionTime: Date.now() - startTime
-      };
-    }
+    if (backend === "redis") return enqueueExecution(code, language, input);
+    return this.executeDirect(code, language, input, backend);
   }
 
-  private async executeViaJudge0(
-    code: string,
-    language: string,
-    stdin: string | undefined,
-    startTime: number
+  async executeDirect(
+    code: string, language: string, input: ExecutionInput, backend: string, deadline?: AbortSignal
   ): Promise<ExecutionResult> {
-    const langMap: Record<string, number> = {
-      c: 50,
-      cpp: 54,
-      "c++": 54,
-      java: 62,
-      javascript: 63,
-      js: 63,
-      python: 71,
-      py: 71,
-      typescript: 74,
-      ts: 74,
-    };
-    const languageId = langMap[language.toLowerCase()];
-    if (!languageId) {
-      throw new Error(`Unsupported Judge0 language: ${language}`);
-    }
-
-    const baseUrl = process.env.JUDGE0_URL!.replace(/\/$/, "");
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (process.env.JUDGE0_API_KEY) {
-      headers["X-Auth-Token"] = process.env.JUDGE0_API_KEY;
-    }
-
-    const res = await fetch(`${baseUrl}/submissions?base64_encoded=false&wait=true`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        source_code: code,
-        language_id: languageId,
-        stdin: stdin || "",
-        cpu_time_limit: 5,
-        wall_time_limit: 15,
-        memory_limit: 262144, // 256 MB
-      }),
-    });
-
-    if (!res.ok) {
-      throw new Error(`Judge0 request failed (${res.status}): ${await res.text()}`);
-    }
-
-    const data: any = await res.json();
-    const statusId = data.status?.id ?? 3;
-    const isSuccess = statusId === 3;
-    const errOut = [data.compile_output, data.stderr, !isSuccess ? data.status?.description : ""]
-      .filter(Boolean)
-      .join("\n")
-      .trim();
-
-    return {
-      output: (data.stdout || "").trim(),
-      error: errOut,
-      exitCode: isSuccess ? 0 : 1,
-      executionTime: data.time ? Math.round(parseFloat(data.time) * 1000) : Date.now() - startTime,
-      memoryUsage: data.memory ?? undefined,
-    };
-  }
-
-  private async executeViaDocker(
-    code: string,
-    language: string,
-    id: string,
-    stdin: string | undefined,
-    startTime: number
-  ): Promise<ExecutionResult> {
-    const imageMap: Record<string, { image: string; ext: string; cmd: (f: string) => string }> = {
-      javascript: { image: "node:20-alpine", ext: "js", cmd: (f) => `node /work/${f}` },
-      js: { image: "node:20-alpine", ext: "js", cmd: (f) => `node /work/${f}` },
-      python: { image: "python:3.12-alpine", ext: "py", cmd: (f) => `python3 /work/${f}` },
-      py: { image: "python:3.12-alpine", ext: "py", cmd: (f) => `python3 /work/${f}` },
-      cpp: { image: "gcc:13", ext: "cpp", cmd: (f) => `g++ -O2 /work/${f} -o /tmp/a.out && /tmp/a.out` },
-      "c++": { image: "gcc:13", ext: "cpp", cmd: (f) => `g++ -O2 /work/${f} -o /tmp/a.out && /tmp/a.out` },
-      c: { image: "gcc:13", ext: "c", cmd: (f) => `gcc -O2 /work/${f} -o /tmp/a.out && /tmp/a.out` },
-      java: { image: "eclipse-temurin:17-jdk-alpine", ext: "java", cmd: (f) => `cp /work/${f} /tmp/Main.java && javac /tmp/Main.java && java -cp /tmp Main` },
-      typescript: { image: "node:20-alpine", ext: "js", cmd: (f) => `node /work/${f}` },
-      ts: { image: "node:20-alpine", ext: "js", cmd: (f) => `node /work/${f}` },
-    };
-
-    const langKey = language.toLowerCase();
-    const spec = imageMap[langKey];
-    if (!spec) throw new Error(`Unsupported Docker language: ${language}`);
-
-    let payloadCode = code;
-    if (langKey === "typescript" || langKey === "ts") {
-      const transpiled = await esbuild.transform(code, { loader: "ts", format: "cjs" });
-      payloadCode = transpiled.code;
-    }
-
-    const filename = `${id}.${spec.ext}`;
-    const hostFile = join(this.tempDir, filename);
-    writeFileSync(hostFile, payloadCode);
-
-    const dockerArgs = [
-      "run",
-      "--rm",
-      "-i",
-      "--network=none",
-      "--cpus=0.5",
-      "--memory=256m",
-      "--pids-limit=64",
-      "--read-only",
-      "--tmpfs",
-      "/tmp:rw,exec,size=64m",
-      "-v",
-      `${this.tempDir}:/work:ro`,
-      spec.image,
-      "sh",
-      "-c",
-      spec.cmd(filename),
-    ];
-
-    const result = await this.runCommand("docker", dockerArgs, id, stdin);
-    this.cleanup(hostFile);
-    return { ...result, executionTime: Date.now() - startTime };
-  }
-
-  private async executeJavaScript(code: string, id: string, stdin?: string): Promise<ExecutionResult> {
-    const startTime = Date.now();
-    const file = join(this.tempDir, `${id}.js`);
-    writeFileSync(file, code);
-    const result = await this.runCommand("node", [file], id, stdin);
-    this.cleanup(file);
-    return { ...result, executionTime: Date.now() - startTime };
-  }
-
-  private async executePython(code: string, id: string, stdin?: string): Promise<ExecutionResult> {
-    const startTime = Date.now();
-    const file = join(this.tempDir, `${id}.py`);
-    writeFileSync(file, code);
-    let result = await this.runCommand("python", [file], id, stdin);
-    if (result.exitCode !== 0 && /not found|not recognized/i.test(result.error)) {
-      result = await this.runCommand("python3", [file], id, stdin);
-    }
-    this.cleanup(file);
-    return { ...result, executionTime: Date.now() - startTime };
-  }
-
-  private async executeJava(code: string, id: string, stdin?: string): Promise<ExecutionResult> {
-    const startTime = Date.now();
-    
+    const started = Date.now();
+    const signals = [AbortSignal.timeout(TIME_LIMIT_MS)];
+    if (deadline) signals.push(deadline);
+    if (typeof input !== "string") signals.push(input.signal);
+    const signal = AbortSignal.any(signals);
     try {
-      // Check if the code contains a public class
-      const publicClassMatch = code.match(/public\s+class\s+([a-zA-Z_$][a-zA-Z0-9_$]*)/);
-      let className: string;
-      let javaCode: string;
-      
-      if (publicClassMatch) {
-        // If there's a public class, use its name for the file
-        className = publicClassMatch[1];
-        javaCode = code;
-      } else {
-        // Otherwise, use a generated class name and wrap the code
-        className = `Main_${id.replace(/[^a-zA-Z0-9_]/g, '')}`;
-        javaCode = `public class ${className} {
-    public static void main(String[] args) {
-        ${code}
-    }
-}`;
+      const lang = normalizeLanguage(language);
+      if (!lang) throw new Error(`Unsupported language: ${language}`);
+      if (backend === "judge0") {
+        const result = await executeJudge0(code, lang, input, signal);
+        return { ...result, executionTime: result.executionTime || Date.now() - started };
       }
-      
-      const srcFile = join(this.tempDir, `${className}.java`);
-      
-      writeFileSync(srcFile, javaCode);
-      
-      // Compile the Java code
-      const compile = await this.runCommand("javac", [srcFile], id, stdin);
-      if (compile.exitCode !== 0) {
-        return { 
-          ...compile, 
-          executionTime: Date.now() - startTime,
-          error: `Compilation Error:\n${compile.error || compile.output}`
-        };
-      }
-      
-      // Run the compiled Java program
-      const run = await this.runCommand(
-        "java", 
-        ["-cp", this.tempDir, className], 
-        id, 
-        stdin
-      );
-      
-      // Clean up
-      this.cleanup(srcFile);
-      this.cleanup(join(this.tempDir, `${className}.class`));
-      
-      return { 
-        ...run, 
-        executionTime: Date.now() - startTime 
-      };
-    } catch (error) {
-      return {
-        output: "",
-        error: `Java execution failed: ${(error as Error).message}`,
-        exitCode: 1,
-        executionTime: Date.now() - startTime
-      };
-    }
-  }
-
-  private async executeCpp(code: string, id: string, stdin?: string): Promise<ExecutionResult> {
-    const startTime = Date.now();
-    const srcFile = join(this.tempDir, `${id}.cpp`);
-    const outFile = join(this.tempDir, process.platform === 'win32' ? `${id}.exe` : `${id}_a.out`);
-    writeFileSync(srcFile, code);
-    const compile = await this.runCommand("g++", ["-O2", "-static", srcFile, "-o", outFile], id, stdin);
-    if (compile.exitCode !== 0) {
-      this.cleanup(srcFile);
-      return { ...compile, executionTime: Date.now() - startTime };
-    }
-    const run = await this.runCommand(outFile, [], id, stdin);
-    this.cleanup(srcFile);
-    this.cleanup(outFile);
-    return { ...run, executionTime: Date.now() - startTime };
-  }
-
-  private async executeTypeScript(code: string, id: string, stdin?: string): Promise<ExecutionResult> {
-    const startTime = Date.now();
-    try {
-      const transpiled = await esbuild.transform(code, { loader: "ts", format: "cjs" });
-      const file = join(this.tempDir, `${id}.js`);
-      writeFileSync(file, transpiled.code);
-      const result = await this.runCommand("node", [file], id, stdin);
-      this.cleanup(file);
-      return { ...result, executionTime: Date.now() - startTime };
-    } catch (err: any) {
-      return {
-        output: "",
-        error: String(err?.message || err),
-        exitCode: 1,
-        executionTime: Date.now() - startTime,
-      };
-    }
-  }
-
-  private async executeC(code: string, id: string, stdin?: string): Promise<ExecutionResult> {
-    const startTime = Date.now();
-    const srcFile = join(this.tempDir, `${id}.c`);
-    const outFile = join(this.tempDir, process.platform === 'win32' ? `${id}.exe` : `${id}_a.out`);
-    writeFileSync(srcFile, code);
-    const compile = await this.runCommand("gcc", ["-O2", "-static", srcFile, "-o", outFile], id, stdin);
-    if (compile.exitCode !== 0) {
-      this.cleanup(srcFile);
-      return { ...compile, executionTime: Date.now() - startTime };
-    }
-    const run = await this.runCommand(outFile, [], id, stdin);
-    this.cleanup(srcFile);
-    this.cleanup(outFile);
-    return { ...run, executionTime: Date.now() - startTime };
-  }
-
-  private runCommand(command: string, args: string[], id: string, stdin?: string): Promise<ExecutionResult> {
-    return new Promise((resolve) => {
-      const startTime = Date.now();
-      let stdout = "";
-      let stderr = "";
-      
-      const process = spawn(command, args, {
-        timeout: 30000, // Increased timeout to 30 seconds for interactive programs
-        stdio: ["pipe", "pipe", "pipe"]
-      });
-
-      // Handle stdin more robustly for interactive programs
-      if (stdin && process.stdin) {
-        try {
-          // Split stdin into lines and send them when program is ready for input
-          const lines = stdin.split('\n').filter(line => line.trim() !== '');
-          let lineIndex = 0;
-          
-          // Send all inputs at once but with proper newlines
-          const inputText = lines.join('\n') + '\n';
-          
-          // Write immediately, the OS pipe buffer will hold it until the program reads
-          if (process.stdin && !process.stdin.destroyed) {
-            process.stdin.write(inputText);
-            process.stdin.end();
-          }
-        } catch (error) {
-          console.error('Error writing to stdin:', error);
-          try {
-            process.stdin.end();
-          } catch {}
-        }
-      } else {
-        // Close stdin immediately if no input provided
-        try {
-          process.stdin.end();
-        } catch {}
-      }
-
-      process.stdout?.on("data", (data) => {
-        stdout += data.toString();
-      });
-
-      process.stderr?.on("data", (data) => {
-        stderr += data.toString();
-      });
-
-      process.on("close", (code) => {
-        const executionTime = Date.now() - startTime;
-        resolve({
-          output: stdout.trim(),
-          error: stderr.trim(),
-          exitCode: code || 0,
-          executionTime
-        });
-      });
-
-      process.on("error", (error) => {
-        const executionTime = Date.now() - startTime;
-        resolve({
-          output: "",
-          error: error.message,
-          exitCode: 1,
-          executionTime
-        });
-      });
-    });
-  }
-
-  private cleanup(filepath: string): void {
-    try {
-      if (existsSync(filepath)) {
-        unlinkSync(filepath);
-      }
-    } catch (error) {
-      // Ignore cleanup errors
+      if (backend !== "local" && backend !== "docker") throw new Error(`Unknown execution backend: ${backend}`);
+      const program = await prepareProgram(code, lang, backend === "docker", typeof input !== "string");
+      const result = await (backend === "docker" ? executeDocker : executeLocal)(program, input, signal);
+      return { ...result, executionTime: Math.max(1, Date.now() - started) };
+    } catch (err) {
+      const error = signal.aborted ? signal.reason.message : err instanceof Error ? err.message : String(err);
+      emit(input, "stderr", error);
+      return { output: "", error, exitCode: 1, executionTime: Math.max(1, Date.now() - started) };
     }
   }
 

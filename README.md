@@ -77,7 +77,7 @@ This project embodies the following core competencies and full-stack software en
 
 ### 4. 📊 Gamification, Progress Tracking & Execution History
 - **Personalized Analytics Dashboard**: Visualizes execution trends, language mastery breakdown (pie/bar charts), success-to-failure ratios, and average latency.
-- **Leveling & Streak System**: Earn XP and level up with every successful execution and resolved bug; keep daily streak counters active.
+- **Leveling & Streak System**: Earn 10 XP per successful execution and one level per 1,000 XP. Five successes complete the daily goal; extra successes still earn XP. Days and streaks use UTC.
 - **Full Execution Log**: Browse and inspect past code runs, input payloads, terminal outputs, runtime metrics, and error stack traces.
 
 ---
@@ -183,9 +183,9 @@ The database is defined using **Drizzle ORM** in `@shared/schema.ts`:
 - `GET /api/user` – Get currently authenticated user profile.
 
 ### ⚙️ Code Execution & Terminal
-- `POST /api/execute` – Execute code in sandboxed process (supports `stdin`, enforces 30s timeout, logs metrics).
+- `POST /api/execute` – Run a program with optional `stdin` on the configured backend. Returns measured execution time and the saved `historyId`.
 - `GET /api/template/:language` – Fetch official starter boilerplate for a chosen language.
-- `WS /api/execute-ws` – Full-duplex WebSocket connection for interactive xterm streaming.
+- `WS /api/execute-ws` – Authenticated, one-run terminal. Send `init` with `code` and `language`, then `input` with `data`, `eof` or `cancel`. The server sends `status`, `output`, `stderr` and a final `exit` with `code`, `executionTime` and `historyId`. The UI also handles connection failures and protocol errors.
 
 ### 🧠 AI Intelligence (Groq / Qwen)
 - `POST /api/debug` – Identify bugs, generate corrected code patches, and provide diagnostic explanations.
@@ -197,7 +197,7 @@ The database is defined using **Drizzle ORM** in `@shared/schema.ts`:
 - `GET /api/execution-history` – Fetch paginated code execution history logs.
 - `GET /api/execution-history/:id` – Fetch detailed record for an individual execution.
 - `DELETE /api/execution-history/:id` – Remove execution log entry.
-- `GET /api/progress` – Retrieve user level, XP, achievements, and recent submissions.
+- `GET /api/progress` – Retrieve progress, daily successes and XP, recent runs and analysis submissions. Only exit code 0 counts towards `problemsSolved` (successful runs, not unique challenge IDs). Failed runs still count as attempts and appear in history.
 - `GET /api/analytics` – Retrieve historical success rates and language mastery metrics.
 - `GET /api/dashboard` – Consolidated dashboard payload (metrics, history, analytics).
 
@@ -217,10 +217,10 @@ The database is defined using **Drizzle ORM** in `@shared/schema.ts`:
 | :--- | :--- | :--- | :--- |
 | **JavaScript** | `.js` | Node.js v20+ | `node <file>` |
 | **TypeScript** | `.ts` | esbuild + Node.js | JIT transpilation via `esbuild.transform()` -> `node <file>` |
-| **Python** | `.py` | Python 3.x | `python / python3 <file>` |
+| **Python** | `.py` | Python 3.x | `python3 -u <file>` (`python` on Windows) |
 | **Java** | `.java` | OpenJDK 17+ | `javac <file>` -> `java -cp <dir> <Class>` (auto-wraps main method if omitted) |
-| **C++** | `.cpp` | GCC / G++ (v11+) | `g++ -O2 -static <file> -o <binary>` -> `./binary` |
-| **C** | `.c` | GCC / Clang | `gcc -O2 -static <file> -o <binary>` -> `./binary` |
+| **C++** | `.cpp` | GCC / G++ (v11+) | `g++ -O2 <file> -o <binary> -lm` -> `./binary` |
+| **C** | `.c` | GCC / Clang | `gcc -O2 <file> -o <binary> -lm` -> `./binary` |
 
 ---
 
@@ -229,10 +229,10 @@ The database is defined using **Drizzle ORM** in `@shared/schema.ts`:
 ### Prerequisites
 
 Ensure you have the following installed on your machine:
-- [Node.js](https://nodejs.org/) (v18.0.0 or higher)
+- [Node.js](https://nodejs.org/) (v20.11.0 or higher)
 - [npm](https://www.npmjs.com/) (v9.0.0 or higher) or `pnpm`
 - [PostgreSQL](https://www.postgresql.org/) database (or a cloud provider like [Supabase](https://supabase.com/) or [Neon](https://neon.tech/))
-- **(Optional for local compiled languages)**: `python`, `javac`/`java`, `g++`, `gcc` in your system `PATH`.
+- **(Optional for local compiled languages)**: `python3` (`python` on Windows), `javac`/`java`, `g++`, `gcc` in your system `PATH`.
 - **Groq API Key**: Obtain a free API key at [console.groq.com/keys](https://console.groq.com/keys).
 
 ### Installation
@@ -270,16 +270,34 @@ Ensure you have the following installed on your machine:
    ```
 
 4. **Initialize Database Schema**:
-   Push the Drizzle ORM schema to your PostgreSQL database:
+   For a new PostgreSQL database, push the Drizzle ORM schema:
    ```bash
    npm run db:push
    ```
+
+   **Upgrading an existing database:** apply [infra/db/execution_progress.sql](infra/db/execution_progress.sql) before starting the new API. It adds the daily counters and corrects legacy solved counts that included every failed attempt. XP is earned going forward, independently of history deletion.
 
 5. **Start Development Server**:
    ```bash
    npm run dev
    ```
    The application will be live at `http://localhost:5000`.
+
+---
+
+## Execution backends and checks
+
+- `EXECUTION_BACKEND=local` (default) launches local toolchains. Only use it with trusted programs. `docker` runs programs in separate containers; `judge0` requires `JUDGE0_URL`. Judge0 accepts batch input, so enter any input and choose **Send EOF** before it starts. Local and Docker runs stream live input/output.
+- `REDIS_URL` on its own enables caching and related services, not execution offload. To queue **HTTP executions, interactive terminal runs and battle tests**, set `EXECUTION_BACKEND=redis` on the API. Start one or more workers with the same `REDIS_URL` and `EXECUTION_WORKER_BACKEND=docker` (or `judge0`, or `local` for trusted development). Use `npm run worker` with development dependencies or `node dist/worker.js` from the build. Workers do not need a database connection.
+- The default queue holds 100 waiting jobs (`EXECUTION_QUEUE_MAX_SIZE`); the API waits up to 45 seconds including queue time (`EXECUTION_QUEUE_TIMEOUT_MS`, max 60 seconds). A full/unavailable queue returns 503; a worker timeout returns 504. No job is retried on the API host. Only the API persists run history and progress. Worker results expire after 120 seconds.
+- The scale Compose example uses Redis and Docker workers. The worker host needs a Docker daemon and access to the runtime images. For Kubernetes, configure `REDIS_URL` and `EXECUTION_WORKER_BACKEND` in `codementor-env` and provide the chosen runtime/isolation.
+
+```bash
+npm run check
+npm test
+```
+
+The tests exercise all installed language toolchains, the terminal lifecycle, local complexity estimates, progress and browser AI. Set `TEST_DATABASE_URL` to a **disposable, schema-initialized** PostgreSQL database to include authenticated HTTP/WebSocket tests. Set `TEST_REDIS_URL` as well to exercise a real worker and timeout handling. Use a dedicated Redis instance with no other workers. These tests write synthetic data.
 
 ---
 
@@ -296,13 +314,13 @@ npm start
 ```
 
 - **Frontend Assets**: Bundled with Vite and stored into `dist/public`.
-- **Backend Server**: Bundled using `esbuild` into `dist/index.js` for standalone Node.js execution.
+- **Backend Server and worker**: Bundled with `esbuild` into `dist/index.js` and `dist/worker.js`. Install runtime dependencies with `npm ci --omit=dev` after building. Set `NODE_ENV=production` when starting `node dist/index.js` directly. PostgreSQL and a session secret must be configured for the API.
 
 ---
 
 ## 🔒 Security & Sandboxing Considerations
 
-- **Process Isolation**: All code execution calls run in isolated temporary workspaces managed through system temporary directories (`os.tmpdir()/codementor`).
+- **Process Isolation**: Each local run gets a fresh temporary directory. This avoids filename collisions but **is not a security sandbox**. Use an isolated execution backend for untrusted submissions; restrict access to worker infrastructure and the Docker socket.
 - **Timeout Controls**: All child process execution tasks enforce strict 30,000ms timeouts to mitigate denial of service from non-terminating loops.
 - **Resource Cleanup**: Intermediate compiled objects (`.class`, `.exe`, `_a.out`, `.js`) and temporary source files are securely unlinked upon process exit or error.
 - **Authentication**: Passwords are encrypted with Node.js `scrypt` using cryptographically secure random salts.

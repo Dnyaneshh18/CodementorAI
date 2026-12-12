@@ -45,8 +45,7 @@ services:
       PGBOUNCER: "true"
       PG_POOL_MAX: "20"
       REDIS_URL: redis://redis:6379
-      EXECUTION_BACKEND: judge0
-      JUDGE0_URL: http://judge0-server:2358
+      EXECUTION_BACKEND: redis
       GROQ_API_KEY: ${GROQ_API_KEY}
       GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
       SESSION_SECRET: ${SESSION_SECRET}
@@ -63,7 +62,7 @@ services:
     environment:
       NODE_ENV: production
       REDIS_URL: redis://redis:6379
-      EXECUTION_BACKEND: docker
+      EXECUTION_WORKER_BACKEND: docker
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:

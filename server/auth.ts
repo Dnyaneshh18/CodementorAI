@@ -1,6 +1,6 @@
 import passport from "passport";
 import { Strategy as LocalStrategy } from "passport-local";
-import { Express } from "express";
+import { type Express, Router } from "express";
 import session from "express-session";
 import { scrypt, randomBytes, timingSafeEqual } from "crypto";
 import { promisify } from "util";
@@ -52,9 +52,11 @@ export async function setupAuth(app: Express) {
   };
 
   app.set("trust proxy", 1);
-  app.use(session(sessionSettings));
-  app.use(passport.initialize());
-  app.use(passport.session());
+  const authenticate = Router();
+  authenticate.use(session(sessionSettings));
+  authenticate.use(passport.initialize());
+  authenticate.use(passport.session());
+  app.use(authenticate);
 
   passport.use(
     new LocalStrategy(
@@ -161,4 +163,7 @@ export async function setupAuth(app: Express) {
     if (!req.isAuthenticated()) return res.sendStatus(401);
     res.json(req.user);
   });
+
+  // Node's HTTP upgrade event bypasses normal Express middleware.
+  return authenticate;
 }
