@@ -49,6 +49,15 @@ export async function setupAuth(app: Express) {
     resave: false,
     saveUninitialized: false,
     store: storage.sessionStore,
+    cookie: {
+      // The hosted preview is embedded cross-site. Lax cookies can make login
+      // appear successful while every subsequent API request is anonymous.
+      sameSite: (process.env.SESSION_COOKIE_SAME_SITE || "lax") as "lax" | "strict" | "none",
+      secure: process.env.SESSION_COOKIE_SECURE === "auto"
+        ? "auto"
+        : process.env.SESSION_COOKIE_SECURE === "true",
+      partitioned: process.env.SESSION_COOKIE_PARTITIONED === "true",
+    },
   };
 
   app.set("trust proxy", 1);
