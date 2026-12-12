@@ -32,7 +32,7 @@ export function CodeWorkspace({
 }: CodeWorkspaceProps) {
   // State for code editor and execution
   const [code, setCode] = useState("");
-  const [language, setLanguage] = useState("javascript");
+  const [language, setLanguage] = useState("cpp");
   const [executionResult, setExecutionResult] = useState<RunResult | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const terminal = useRef<TerminalControls>(null);
@@ -182,12 +182,12 @@ export function CodeWorkspace({
               <SelectValue placeholder="Select language" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="javascript">JavaScript</SelectItem>
-              <SelectItem value="typescript">TypeScript</SelectItem>
-              <SelectItem value="python">Python</SelectItem>
-              <SelectItem value="java">Java</SelectItem>
               <SelectItem value="cpp">C++</SelectItem>
               <SelectItem value="c">C</SelectItem>
+              <SelectItem value="python">Python</SelectItem>
+              <SelectItem value="java">Java</SelectItem>
+              <SelectItem value="javascript">JavaScript</SelectItem>
+              <SelectItem value="typescript">TypeScript</SelectItem>
             </SelectContent>
           </Select>
         </div>
