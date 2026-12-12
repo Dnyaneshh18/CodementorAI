@@ -12,19 +12,23 @@ import { SettingsPanel } from "@/components/settings-panel";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { RunResult } from "@/lib/terminal-session";
-import { Bot, X, Play, Download, RefreshCw, PanelRightOpen, PanelRightClose, ChevronDown, ChevronUp } from "lucide-react";
+import { Bot, X, Play, Download, RefreshCw, PanelRightOpen, PanelRightClose, ChevronDown, ChevronUp, Menu } from "lucide-react";
 import type { ViewType } from "@/pages/home-page";
 
 interface CodeWorkspaceProps {
   activeView: ViewType;
   onNavigate: (view: ViewType) => void;
   onSidebarVisibilityChange?: (hidden: boolean) => void;
+  desktopSidebarOpen: boolean;
+  onToggleDesktopSidebar: () => void;
 }
 
 export function CodeWorkspace({
   activeView,
   onNavigate,
   onSidebarVisibilityChange,
+  desktopSidebarOpen,
+  onToggleDesktopSidebar,
 }: CodeWorkspaceProps) {
   // State for code editor and execution
   const [code, setCode] = useState("");
@@ -160,7 +164,18 @@ export function CodeWorkspace({
     <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
       {/* Top Bar */}
       <header className="h-14 sm:h-16 bg-card border-b border-border flex items-center justify-between px-2 sm:px-6 shrink-0 gap-1">
-        <div className="flex min-w-0 items-center gap-4">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-4">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="hidden h-9 w-9 lg:inline-flex"
+            onClick={onToggleDesktopSidebar}
+            aria-label="Toggle navigation sidebar"
+            aria-expanded={desktopSidebarOpen}
+            title="Toggle navigation sidebar"
+          >
+            <Menu />
+          </Button>
           <h1 className="hidden sm:block text-lg font-semibold">Workspace</h1>
           <Select value={language} onValueChange={handleLanguageChange}>
             <SelectTrigger className="w-[118px] px-2 sm:w-[180px] sm:px-3" aria-label="Language">
