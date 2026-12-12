@@ -58,6 +58,16 @@ const nodeConsole = `
   process.stdin.on("resume", () => process.stdin.ref?.());
 `;
 
+// MinGW's dynamically linked runtime DLLs can be shadowed by unrelated copies
+// earlier on Windows PATH (for example, PostgreSQL's libwinpthread). Static
+// runtime linking makes the submitted binary independent of that PATH ordering.
+export function nativeCompileFlags(language: "c" | "cpp", platform = process.platform): string[] {
+  if (platform !== "win32") return [];
+  return language === "cpp"
+    ? ["-static", "-static-libgcc", "-static-libstdc++"]
+    : ["-static", "-static-libgcc"];
+}
+
 // Local and container runs use exactly the same source preparation and commands.
 async function prepareProgram(code: string, language: Language, docker: boolean, interactive: boolean): Promise<Program> {
   switch (language) {
@@ -92,7 +102,7 @@ async function prepareProgram(code: string, language: Language, docker: boolean,
       if (language === "c" && interactive && (docker || existsSync("/usr/bin/stdbuf"))) run.unshift("stdbuf", "-o0");
       return {
         source: code, filename, image: "gcc:13",
-        compile: [language === "cpp" ? "g++" : "gcc", "-O2", filename, "-o", binary, "-lm"], run,
+        compile: [language === "cpp" ? "g++" : "gcc", ...nativeCompileFlags(language), "-O2", filename, "-o", binary, "-lm"], run,
       };
     }
   }
