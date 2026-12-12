@@ -60,7 +60,7 @@ interface DashboardData {
 }
 
 export function AnalyticsDashboard() {
-  const { data: dashboard, isLoading, error } = useQuery({
+  const { data: dashboard, isLoading, error } = useQuery<DashboardData>({
     queryKey: ["/api/dashboard"],
     queryFn: async () => {
       const res = await apiRequest("GET", "/api/dashboard");
@@ -200,8 +200,8 @@ export function AnalyticsDashboard() {
           </CardHeader>
           <CardContent>
             <div className="space-y-3">
-              {Object.entries(progress.languagesUsed || {}).map(([language, count]: [string, number]) => {
-                const percentage = (count / metrics.totalExecutions) * 100;
+              {Object.entries<number>(progress.languagesUsed ?? {}).map(([language, count]) => {
+                const percentage = metrics.totalExecutions ? (count / metrics.totalExecutions) * 100 : 0;
                 return (
                   <div key={language} className="flex items-center justify-between">
                     <div className="flex items-center gap-2">

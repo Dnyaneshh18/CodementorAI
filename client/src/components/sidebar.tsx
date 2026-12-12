@@ -28,7 +28,7 @@ export function Sidebar({ activeView, onNavigate }: SidebarProps) {
   }, [setTheme]);
 
   return (
-    <aside className="w-64 bg-card border-r border-border flex flex-col transition-all duration-300 ease-in-out animate-slide-in flex-shrink-0">
+    <aside className="h-full w-64 max-w-full overflow-y-auto bg-card border-r border-border flex flex-col transition-all duration-300 ease-in-out animate-slide-in flex-shrink-0">
       <div className="p-6 border-b border-border">
         <div className="flex items-center space-x-3">
           <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">

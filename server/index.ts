@@ -47,7 +47,7 @@ app.use((req, res, next) => {
     const message = err.message || "Internal Server Error";
 
     res.status(status).json({ message });
-    throw err;
+    console.error("Request failed:", err);
   });
 
   // ⚙️ Vite dev server or static file serving
@@ -59,7 +59,7 @@ app.use((req, res, next) => {
 
   // 🌐 Dynamic host binding based on environment
   const port = parseInt(process.env.PORT || "5000", 10);
-  const host = process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1";
+  const host = "0.0.0.0";
 
   server.listen(
     {

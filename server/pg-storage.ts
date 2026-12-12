@@ -1,4 +1,5 @@
-import { IStorage } from "./storage";
+import type { IStorage } from "./storage";
+import { executionUpdates } from "./execution-progress";
 import { User, InsertUser, CodeSubmission, InsertCodeSubmission, UserProgress, InsertUserProgress, ExecutionHistory, InsertExecutionHistory, LearningAnalytics, InsertLearningAnalytics, Battle, InsertBattle, BattleParticipant, InsertBattleParticipant, BattleSubmission, InsertBattleSubmission, ProblemBankEntry, InsertProblemBank } from "@shared/schema";
 import { db, readDb } from "./db";
 import { users, codeSubmissions, executionHistory, userProgress, learningAnalytics, battles, battleParticipants, battleSubmissions, problemBank } from "@shared/schema";
@@ -118,6 +119,21 @@ export class DatabaseStorage implements IStorage {
   async updateUserProgress(userId: string, updates: Partial<UserProgress>): Promise<UserProgress | undefined> {
     const [progress] = await db.update(userProgress).set(updates).where(eq(userProgress.userId, userId)).returning();
     return progress;
+  }
+
+  async recordExecution(history: InsertExecutionHistory): Promise<ExecutionHistory> {
+    // Lock on the primary, not a potentially stale replica. One transaction per
+    // completion prevents lost counters when multiple tabs or workers finish at once.
+    return db.transaction(async (tx) => {
+      const [user] = await tx.select().from(users).where(eq(users.id, history.userId)).for("update");
+      let [progress] = await tx.select().from(userProgress).where(eq(userProgress.userId, history.userId)).for("update");
+      if (!progress) [progress] = await tx.insert(userProgress).values({ userId: history.userId }).returning();
+      const [run] = await tx.insert(executionHistory).values(history).returning();
+      const updates = executionUpdates(user, progress, run);
+      await tx.update(userProgress).set(updates.progress).where(eq(userProgress.id, progress.id));
+      if (updates.user) await tx.update(users).set(updates.user).where(eq(users.id, user.id));
+      return run;
+    });
   }
 
   async createExecutionHistory(history: InsertExecutionHistory): Promise<ExecutionHistory> {

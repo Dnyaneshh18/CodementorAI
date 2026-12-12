@@ -89,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     onSuccess: () => {
       queryClient.setQueryData(["/api/user"], null);
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "/api/user" });
       toast({
         title: "Logged out",
         description: "See you next time!",

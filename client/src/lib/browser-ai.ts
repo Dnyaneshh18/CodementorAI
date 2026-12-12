@@ -479,15 +479,10 @@ async function executeCompletionAttempt(
 async function executeCompletionAttempt(
   code: string,
   language: string,
-  mode: BrowserAiAnalysisType,
+  mode: Exclude<BrowserAiAnalysisType, "all">,
   options: ExecuteAttemptOptions,
   onProgress?: (report: { progress: number; text: string }) => void
-): Promise<
-  | DebugAnalysisResult
-  | ComplexityAnalysisResult
-  | ConceptAnalysisResult
-  | ComprehensiveAnalysisResult
->;
+): Promise<DebugAnalysisResult | ComplexityAnalysisResult | ConceptAnalysisResult>;
 async function executeCompletionAttempt(
   code: string,
   language: string,
@@ -646,7 +641,7 @@ async function runSingleModeWithRetry(
       throw firstErr;
     }
 
-    const strictRetryHint = `Previous output was invalid, truncated, or contained placeholder text (${firstErr.message}). Return ONLY a complete valid JSON object with concise, code-grounded values, proper JSON string escaping, and zero placeholder strings.`;
+    const strictRetryHint = `Previous output was invalid, truncated, or contained placeholder text (${getErrorMessage(firstErr)}). Return ONLY a complete valid JSON object with concise, code-grounded values, proper JSON string escaping, and zero placeholder strings.`;
 
     try {
       return await executeCompletionAttempt(

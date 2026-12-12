@@ -3,10 +3,10 @@ import { createServer, type Server } from "http";
 import { setupAuth } from "./auth";
 import { storagePromise } from "./storage";
 import { debugCode, analyzeComplexity, detectConcepts, analyzeAll, normalizeBattlePrompt } from "./gemini";
-import { insertCodeSubmissionSchema, insertExecutionHistorySchema, insertLearningAnalyticsSchema } from "@shared/schema";
-import { codeExecutionService, ExecutionResult } from "./code-execution";
+import { codeExecutionService } from "./code-execution";
 import { createRateLimiter } from "./rate-limit";
-import { recordExecutionAnalytics } from "./analytics-buffer";
+import { execLimiter, registerExecutionRoutes } from "./execution-routes";
+import { currentStreak, dailyProgress } from "./execution-progress";
 import { publishBattleUpdate, subscribeBattleSocket } from "./realtime";
 import { getCachedAnalysis, setCachedAnalysis, runSingleFlightAnalysis } from "./ai-cache";
 import { consumeDailyAiQuota, getDailyAiQuotaStatus, refundDailyAiQuota } from "./ai-quota";
@@ -14,15 +14,10 @@ import { getAiQueueStats } from "./ai-queue";
 import { checkSyntaxLocally, analyzeLocally } from "./local-analyzer";
 import { WebSocketServer } from "ws";
 import { parse } from "url";
-import { spawn } from "child_process";
-import { join } from "path";
-import { writeFileSync, unlinkSync } from "fs";
-import os from "os";
-import { randomUUID } from "crypto";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // sets up /api/register, /api/login, /api/logout, /api/user
-  await setupAuth(app);
+  const authenticate = await setupAuth(app);
 
   // Middleware to check authentication for protected routes
   const requireAuth = (req: any, res: any, next: any) => {
@@ -38,14 +33,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     maxRequests: 15,
     keyBy: "user",
     message: "AI request limit reached. Please wait a few seconds.",
-  });
-
-  const execLimiter = createRateLimiter({
-    keyPrefix: "exec",
-    windowSeconds: 60,
-    maxRequests: 30,
-    keyBy: "user",
-    message: "Code execution rate limit reached. Please wait a few seconds.",
   });
 
   async function runCachedQuotaAi(
@@ -267,13 +254,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/progress", requireAuth, async (req, res) => {
     try {
       const storage = await storagePromise;
-      const userProgress = await storage.getUserProgress(req.user!.id);
-      const submissions = await storage.getCodeSubmissionsByUser(req.user!.id);
-      
+      const userId = req.user!.id;
+      const [userProgress, submissions, executions] = await Promise.all([
+        storage.getUserProgress(userId),
+        storage.getCodeSubmissionsByUser(userId),
+        storage.getExecutionHistoryByUser(userId, 5),
+      ]);
       res.json({
         progress: userProgress,
-        submissions: submissions.slice(-10), // Last 10 submissions
-        user: req.user
+        submissions: submissions.slice(0, 10),
+        recentHistory: executions.map(({ id, language, success, createdAt }) => ({ id, language, success, createdAt })),
+        daily: dailyProgress(userProgress),
+        user: {
+          id: userId, username: req.user!.username, email: req.user!.email, createdAt: req.user!.createdAt,
+          level: req.user!.level, xp: req.user!.xp, streak: currentStreak(req.user!, userProgress),
+        }
       });
     } catch (error) {
       console.error("Progress error:", error);
@@ -290,70 +285,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Submissions error:", error);
       res.status(500).json({ message: "Failed to fetch submissions" });
-    }
-  });
-
-  // Real-time code execution endpoint
-  app.post("/api/execute", requireAuth, execLimiter, async (req, res) => {
-    try {
-      const { code, language, stdin } = req.body;
-      
-      if (!code || !language) {
-        return res.status(400).json({ message: "Code and language are required" });
-      }
-
-      const executionResult = await codeExecutionService.executeCode(code, language, stdin);
-      
-      // Save execution to database
-      const storage = await storagePromise;
-      
-      // Save to execution history
-      const executionHistory = await storage.createExecutionHistory({
-        userId: req.user!.id,
-        code,
-        language,
-        stdin: stdin || "",
-        output: executionResult.output || "",
-        error: executionResult.error || "",
-        exitCode: executionResult.exitCode > 2147483647 ? 1 : (executionResult.exitCode | 0),
-        executionTime: executionResult.executionTime,
-        memoryUsage: executionResult.memoryUsage,
-        success: executionResult.exitCode === 0
-      });
-
-      // Update user progress
-      const userProgress = await storage.getUserProgress(req.user!.id);
-      if (userProgress) {
-        const languageUsed = { ...userProgress.languagesUsed };
-        languageUsed[language] = (languageUsed[language] || 0) + 1;
-        
-        // Calculate new averages
-        const totalExecutions = userProgress.totalExecutions + 1;
-        const successfulExecutions = userProgress.successfulExecutions + (executionResult.exitCode === 0 ? 1 : 0);
-        const averageExecutionTime = (userProgress.averageExecutionTime * userProgress.totalExecutions + executionResult.executionTime) / totalExecutions;
-        
-        await storage.updateUserProgress(req.user!.id, {
-          problemsSolved: userProgress.problemsSolved + 1,
-          languagesUsed: languageUsed,
-          totalExecutions,
-          successfulExecutions,
-          averageExecutionTime,
-          lastActive: new Date()
-        });
-      }
-
-      // Stage 2/3: Buffer analytics in Redis/memory instead of per-run DB insert
-      await recordExecutionAnalytics(
-        req.user!.id,
-        language,
-        executionResult.exitCode === 0,
-        executionResult.executionTime
-      );
-
-      res.json({ ...executionResult, historyId: executionHistory.id });
-    } catch (error) {
-      console.error("Code execution error:", error);
-      res.status(500).json({ message: "Failed to execute code" });
     }
   });
 
@@ -520,7 +451,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           successRate,
           favoriteLanguage,
           averageExecutionTime: progress?.averageExecutionTime || 0,
-          streak: user?.streak || 0,
+          streak: user ? currentStreak(user, progress) : 0,
           level: user?.level || 1
         }
       });
@@ -890,95 +821,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   const httpServer = createServer(app);
 
-  const wss = new WebSocketServer({ noServer: true });
-  
-  const tempDir = join(os.tmpdir(), "codementor");
-
-  wss.on('connection', (ws) => {
-    let currentProcess: any = null;
-    let fileToClean: string | null = null;
-    
-    ws.on('message', async (message) => {
-      try {
-        const msg = JSON.parse(message.toString());
-        if (msg.type === "init") {
-          const { code, language } = msg;
-          const id = randomUUID();
-          
-          let command = "";
-          let args: string[] = [];
-          
-          if (language === "python" || language === "py") {
-             const file = join(tempDir, `${id}.py`);
-             writeFileSync(file, code);
-             fileToClean = file;
-             command = "python";
-             args = [file];
-          } else if (language === "javascript" || language === "js") {
-             const file = join(tempDir, `${id}.js`);
-             writeFileSync(file, code);
-             fileToClean = file;
-             command = "node";
-             args = [file];
-          } else if (language === "cpp" || language === "c++") {
-             const srcFile = join(tempDir, `${id}.cpp`);
-             const outFile = join(tempDir, process.platform === 'win32' ? `${id}.exe` : `${id}_a.out`);
-             writeFileSync(srcFile, code);
-             fileToClean = srcFile;
-             
-             // Compile first
-             ws.send(JSON.stringify({ type: "output", data: "Compiling...\r\n" }));
-             const compile = spawn("g++", ["-O2", "-static", srcFile, "-o", outFile]);
-             await new Promise((resolve) => compile.on("close", resolve));
-             
-             command = outFile;
-             args = [];
-             // we should clean outfile too later
-          } else {
-             ws.send(JSON.stringify({ type: "error", data: `Language ${language} interactive mode not fully supported yet.\r\n` }));
-             ws.close();
-             return;
-          }
-
-          currentProcess = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
-
-          currentProcess.stdout.on("data", (data: any) => {
-            // Send stdout back to xterm
-            ws.send(JSON.stringify({ type: "output", data: data.toString() }));
-          });
-
-          currentProcess.stderr.on("data", (data: any) => {
-            ws.send(JSON.stringify({ type: "output", data: data.toString() }));
-          });
-
-          currentProcess.on("close", (code: number) => {
-            ws.send(JSON.stringify({ type: "exit", code }));
-            if (fileToClean) {
-              try { unlinkSync(fileToClean); } catch (e) {}
-            }
-          });
-          
-          currentProcess.on("error", (err: any) => {
-             ws.send(JSON.stringify({ type: "error", data: err.message }));
-          });
-
-        } else if (msg.type === "input" && currentProcess && currentProcess.stdin) {
-          currentProcess.stdin.write(msg.data);
-        }
-      } catch (err) {
-        console.error("WS msg error", err);
-      }
-    });
-
-    ws.on('close', () => {
-      if (currentProcess) {
-        currentProcess.kill();
-      }
-      if (fileToClean) {
-        try { unlinkSync(fileToClean); } catch (e) {}
-      }
-    });
-  });
+  registerExecutionRoutes(app, httpServer, authenticate, requireAuth);
 
   const battleWss = new WebSocketServer({ noServer: true });
   battleWss.on("connection", (ws, request) => {
@@ -993,11 +836,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   httpServer.on('upgrade', (request, socket, head) => {
     const { pathname } = parse(request.url || '');
-    if (pathname === '/api/execute-ws') {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
-      });
-    } else if (pathname === '/api/battles-ws') {
+    if (pathname === '/api/battles-ws') {
       battleWss.handleUpgrade(request, socket, head, (ws) => {
         battleWss.emit('connection', ws, request);
       });

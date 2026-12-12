@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,6 +19,7 @@ interface BattleDashboardProps {
 
 export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
   const { user } = useAuth();
+  const isMobile = useIsMobile();
   const [view, setView] = useState<'home' | 'lobby' | 'arena' | 'results'>('home');
   const [battleId, setBattleId] = useState("");
   
@@ -236,9 +238,9 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
 
   if (view === 'home') {
     return (
-      <div className="flex h-full w-full bg-background overflow-hidden">
+      <div className="flex h-full min-w-0 w-full flex-col xl:flex-row bg-background overflow-y-auto xl:overflow-hidden">
         {/* History Sidebar */}
-        <div className="w-80 border-r border-border bg-card flex flex-col h-full flex-shrink-0">
+        <div className="order-last xl:order-first w-full xl:w-80 border-r border-border bg-card flex flex-col xl:h-full flex-shrink-0">
           <div className="p-4 border-b border-border bg-muted/20">
             <h2 className="text-lg font-bold flex items-center gap-2">
               <History className="w-5 h-5 text-primary" />
@@ -287,7 +289,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
         </div>
 
         {/* Main Content */}
-        <div className="flex-1 overflow-auto p-6 relative">
+        <div className="min-w-0 shrink-0 xl:flex-1 xl:overflow-auto p-3 sm:p-6 relative">
           <div className="max-w-4xl mx-auto space-y-8 mt-4">
             <div className="flex items-center space-x-4 border-b border-border pb-4">
               <Swords className="w-10 h-10 text-red-500" />
@@ -297,8 +299,8 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
               </div>
             </div>
 
-            <div className="grid md:grid-cols-2 gap-8">
-              <div className="bg-card p-6 rounded-lg border border-border space-y-4 shadow-[0_0_15px_rgba(239,68,68,0.1)] hover:border-red-500/50 transition-colors relative overflow-hidden group">
+            <div className="grid md:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2 gap-4 sm:gap-8">
+              <div className="bg-card p-4 sm:p-6 rounded-lg border border-border space-y-4 shadow-[0_0_15px_rgba(239,68,68,0.1)] hover:border-red-500/50 transition-colors relative overflow-hidden group">
                 <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-10 transition-opacity">
                   <Play className="w-24 h-24 text-red-500" />
                 </div>
@@ -375,7 +377,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
                 </div>
               </div>
 
-              <div className="bg-card p-6 rounded-lg border border-border space-y-4 shadow-[0_0_15px_rgba(59,130,246,0.1)] hover:border-blue-500/50 transition-colors relative overflow-hidden group">
+              <div className="bg-card p-4 sm:p-6 rounded-lg border border-border space-y-4 shadow-[0_0_15px_rgba(59,130,246,0.1)] hover:border-blue-500/50 transition-colors relative overflow-hidden group">
                 <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-10 transition-opacity">
                   <Users className="w-24 h-24 text-blue-500" />
                 </div>
@@ -416,14 +418,14 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
 
   if (view === 'lobby') {
     return (
-      <div className="flex-1 overflow-auto bg-background p-6">
+      <div className="min-w-0 flex-1 overflow-auto bg-background p-3 sm:p-6">
         <div className="max-w-2xl mx-auto text-center space-y-8 mt-12">
           <h1 className="text-4xl font-bold">Battle Lobby</h1>
           
-          <div className="bg-card p-6 rounded-lg border border-border inline-block text-left min-w-[300px]">
+          <div className="bg-card p-6 rounded-lg border border-border inline-block text-left w-full max-w-xl">
             <p className="text-sm text-muted-foreground mb-2">Invite friends with this ID:</p>
             <div className="flex items-center gap-2">
-              <code className="bg-muted px-4 py-2 rounded text-lg font-mono tracking-wider text-primary">{battleId}</code>
+              <code className="bg-muted break-all px-2 py-2 rounded text-sm sm:text-lg font-mono tracking-wider text-primary">{battleId}</code>
               <Button variant="ghost" size="icon" onClick={() => navigator.clipboard.writeText(battleId)}>
                 <Copy className="w-4 h-4" />
               </Button>
@@ -470,13 +472,13 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
     const activeResultCase = resultCases[selectedCaseIdx] || resultCases[0];
 
     return (
-      <div className="flex flex-col h-screen w-full relative overflow-hidden bg-background">
-        <header className="h-16 bg-card border-b border-border flex items-center justify-between px-6 flex-shrink-0">
-          <div className="flex items-center gap-4">
+      <div className="flex flex-col h-full min-w-0 w-full relative overflow-hidden bg-background">
+        <header className="bg-card border-b border-border flex items-center justify-between p-2 sm:px-6 sm:h-16 shrink-0">
+          <div className="hidden lg:flex items-center gap-4">
             <Swords className="text-red-500 w-6 h-6 animate-pulse" />
             <h1 className="text-lg font-semibold text-red-500">BATTLE ACTIVE</h1>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="grid grid-cols-2 items-center gap-2 w-full sm:w-auto sm:flex sm:gap-4">
             <Select value={language} onValueChange={(v) => {
               setLanguage(v);
               const aiTemplates = battleData?.battle?.startingCode || {};
@@ -496,7 +498,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
               setCode(rawCode);
               setTestRunResult(null);
             }}>
-              <SelectTrigger className="w-[140px]">
+              <SelectTrigger className="w-full sm:w-[140px]">
                 <SelectValue placeholder="Language" />
               </SelectTrigger>
               <SelectContent>
@@ -515,7 +517,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
             </div>
             <Button
               variant="outline"
-              className="gap-2 border-emerald-500/50 text-emerald-400 hover:bg-emerald-500/10 hover:text-emerald-300"
+              className="gap-2 px-2 sm:px-4 border-emerald-500/50 text-emerald-400 hover:bg-emerald-500/10 hover:text-emerald-300"
               onClick={() => runTestsMutation.mutate({ code, language })}
               disabled={runTestsMutation.isPending || sampleCases.length === 0}
             >
@@ -526,16 +528,16 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
               )}
               {runTestsMutation.isPending ? "Running..." : "Run Tests"}
             </Button>
-            <Button variant="destructive" onClick={() => handleForceSubmit()} disabled={submitMutation.isPending}>
+            <Button variant="destructive" className="px-2 sm:px-4" onClick={() => handleForceSubmit()} disabled={submitMutation.isPending}>
               {submitMutation.isPending ? "Submitting..." : "Submit Solution"}
             </Button>
           </div>
         </header>
 
         <div className="flex-1 overflow-hidden">
-          <PanelGroup direction="horizontal">
+          <PanelGroup direction={isMobile ? "vertical" : "horizontal"}>
             <Panel defaultSize={38} minSize={22}>
-              <div className="h-full bg-card p-6 overflow-y-auto prose prose-invert max-w-none">
+              <div className="h-full bg-card p-3 sm:p-6 overflow-y-auto prose prose-invert max-w-none">
                 <div className="flex items-center gap-2 text-amber-500 mb-6 bg-amber-500/10 p-3 rounded border border-amber-500/20 shadow">
                   <AlertTriangle className="w-5 h-5 flex-shrink-0" />
                   <p className="text-sm font-medium m-0">Anti-cheat is active. Switching tabs or pasting code will instantly submit your current progress and lock you out.</p>
@@ -548,8 +550,8 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
                 </div>
               </div>
             </Panel>
-            <PanelResizeHandle className="w-1.5 bg-border hover:bg-primary/50 transition-colors cursor-col-resize flex items-center justify-center">
-              <div className="h-8 w-1 rounded-full bg-muted-foreground/30" />
+            <PanelResizeHandle className="h-1.5 md:h-auto md:w-1.5 bg-border hover:bg-primary/50 transition-colors cursor-row-resize md:cursor-col-resize flex items-center justify-center">
+              <div className="h-1 w-8 md:h-8 md:w-1 rounded-full bg-muted-foreground/30" />
             </PanelResizeHandle>
             <Panel defaultSize={62} minSize={30}>
               <PanelGroup direction="vertical">
@@ -572,7 +574,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
                 <Panel defaultSize={38} minSize={20}>
                   <div className="h-full bg-card flex flex-col overflow-hidden">
                     {/* LeetCode-style Testcase / Test Result Tab Bar */}
-                    <div className="h-10 px-4 border-b border-border flex items-center justify-between bg-muted/20 flex-shrink-0">
+                    <div className="min-h-10 flex-wrap px-2 sm:px-4 border-b border-border flex items-center justify-between bg-muted/20 flex-shrink-0">
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
@@ -605,7 +607,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
                           Test Result
                         </button>
                       </div>
-                      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                         {hiddenCount > 0 && (
                           <span>+{hiddenCount} hidden judge cases on Submit</span>
                         )}
@@ -762,7 +764,7 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
 
   if (view === 'results') {
     return (
-      <div className="flex-1 overflow-auto bg-background p-6">
+      <div className="min-w-0 flex-1 overflow-auto bg-background p-3 sm:p-6">
         <div className="max-w-4xl mx-auto text-center space-y-8 mt-12">
           <Trophy className="w-20 h-20 text-yellow-500 mx-auto" />
           <h1 className="text-4xl font-bold">Battle Results</h1>
@@ -777,14 +779,14 @@ export function BattleDashboard({ onArenaStateChange }: BattleDashboardProps) {
               {[...(battleData?.submissions || [])].sort((a: any, b: any) => (a.rank || 99) - (b.rank || 99)).map((sub: any) => {
                 const participant = battleData.participants?.find((p: any) => p.userId === sub.userId);
                 return (
-                  <div key={sub.id} className="bg-card p-6 rounded-lg border border-border text-left flex gap-6 items-start shadow-lg hover:shadow-xl transition-shadow">
+                  <div key={sub.id} className="bg-card p-3 sm:p-6 rounded-lg border border-border text-left flex flex-col sm:flex-row gap-3 sm:gap-6 items-start shadow-lg hover:shadow-xl transition-shadow">
                     <div className="text-4xl font-black text-primary/30 w-12 text-center">
                       #{sub.rank || '-'}
                     </div>
-                    <div className="flex-1">
+                    <div className="w-full min-w-0 flex-1">
                       <div className="flex justify-between items-center mb-2 flex-wrap gap-2">
                         <h3 className="text-xl font-bold">{participant?.username || 'Unknown User'}</h3>
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
                           {sub.testResults && sub.testResults.total > 0 && (
                             <Badge
                               variant={sub.testResults.passed === sub.testResults.total ? "default" : "secondary"}

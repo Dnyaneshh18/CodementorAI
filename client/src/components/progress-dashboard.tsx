@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
 import { 
   Code, 
   Bug, 
@@ -17,11 +16,13 @@ import {
 interface ProgressData {
   progress: {
     problemsSolved: number;
+    totalExecutions: number;
     bugsFixed: number;
     languagesUsed: Record<string, number>;
     achievements: string[];
   };
-  submissions: any[];
+  recentHistory: { id: string; language: string; success: boolean; createdAt: string }[];
+  daily: { successes: number; xp: number };
   user: {
     level: number;
     xp: number;
@@ -30,8 +31,11 @@ interface ProgressData {
 }
 
 export function ProgressDashboard() {
-  const { data: progressData, isLoading } = useQuery<ProgressData>({
+  const { data: progressData, isLoading, isError } = useQuery<ProgressData>({
     queryKey: ["/api/progress"],
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: () => 86_400_000 - (Date.now() % 86_400_000) + 1000,
   });
 
   if (isLoading) {
@@ -42,25 +46,24 @@ export function ProgressDashboard() {
     );
   }
 
-  const progress = progressData?.progress;
-  const user = progressData?.user;
-  const submissions = progressData?.submissions || [];
+  if (isError || !progressData) {
+    return <p role="alert" className="p-6 text-destructive">Could not load your progress.</p>;
+  }
 
-  // Calculate daily progress (3/5 problems)
-  const dailyProgress = Math.min((progress?.problemsSolved || 0) % 5, 5);
-  const dailyXP = 45; // Simulated
+  const { progress, user, recentHistory, daily } = progressData;
+  const dailyProgress = Math.min(daily.successes, 5);
 
   return (
-    <div className="space-y-8 p-4 max-w-6xl mx-auto h-[calc(100vh-8rem)] overflow-y-auto animate-in fade-in duration-500 pb-12">
-      <div className="flex items-center justify-between mb-8">
+    <div className="space-y-5 sm:space-y-8 sm:p-4 max-w-6xl mx-auto animate-in fade-in duration-500 pb-12">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-3xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-primary to-purple-400 flex items-center gap-3">
+          <h2 className="text-2xl sm:text-3xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-primary to-purple-400 flex items-center gap-3">
             <TrendingUp className="w-8 h-8 text-primary" />
             Developer Journey
           </h2>
           <p className="text-muted-foreground mt-1 text-sm">Track your progress, achievements, and coding stats</p>
         </div>
-        <div className="bg-card/40 backdrop-blur-md px-6 py-3 rounded-2xl border border-border/50 shadow-inner flex items-center gap-4">
+        <div className="bg-card/40 backdrop-blur-md px-4 py-2 sm:px-6 sm:py-3 rounded-2xl border border-border/50 shadow-inner flex items-center gap-4">
           <div className="flex flex-col">
             <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Level {user?.level || 1}</span>
             <span className="text-xl font-bold text-primary">{user?.xp || 0} <span className="text-sm font-normal text-muted-foreground">XP</span></span>
@@ -72,15 +75,18 @@ export function ProgressDashboard() {
       </div>
 
       {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-6">
         <Card className="floating-card animate-scale-in bg-card/40 backdrop-blur-xl border border-border/50 shadow-xl overflow-hidden group" style={{ animationDelay: '0.1s' }}>
           <div className="absolute inset-0 bg-gradient-to-br from-blue-500/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-          <CardContent className="p-6 relative z-10">
+          <CardContent className="p-4 sm:p-6 relative z-10">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1">Total Problems</p>
+                <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1">Successful Runs</p>
                 <p className="text-4xl font-black bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-cyan-400" data-testid="stat-total-problems">
                   {progress?.problemsSolved || 0}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground" data-testid="stat-total-runs">
+                  {progress?.totalExecutions || 0} attempts
                 </p>
               </div>
               <div className="w-14 h-14 bg-blue-500/10 rounded-2xl flex items-center justify-center border border-blue-500/20 shadow-inner group-hover:scale-110 transition-transform duration-300">
@@ -92,10 +98,10 @@ export function ProgressDashboard() {
 
         <Card className="floating-card animate-scale-in bg-card/40 backdrop-blur-xl border border-border/50 shadow-xl overflow-hidden group" style={{ animationDelay: '0.2s' }}>
           <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-          <CardContent className="p-6 relative z-10">
+          <CardContent className="p-4 sm:p-6 relative z-10">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1">Bugs Fixed</p>
+                <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1">Debug Reviews</p>
                 <p className="text-4xl font-black bg-clip-text text-transparent bg-gradient-to-r from-emerald-400 to-green-400" data-testid="stat-bugs-fixed">
                   {progress?.bugsFixed || 0}
                 </p>
@@ -109,7 +115,7 @@ export function ProgressDashboard() {
 
         <Card className="floating-card animate-scale-in bg-card/40 backdrop-blur-xl border border-border/50 shadow-xl overflow-hidden group" style={{ animationDelay: '0.3s' }}>
           <div className="absolute inset-0 bg-gradient-to-br from-amber-500/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
-          <CardContent className="p-6 relative z-10">
+          <CardContent className="p-4 sm:p-6 relative z-10">
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-1">Current Streak</p>
@@ -117,7 +123,7 @@ export function ProgressDashboard() {
                   <p className="text-4xl font-black bg-clip-text text-transparent bg-gradient-to-r from-amber-400 to-orange-400" data-testid="stat-streak">
                     {user?.streak || 0}
                   </p>
-                  <span className="text-sm font-bold text-amber-500/70">days</span>
+                  <span className="text-sm font-bold text-amber-500/70">{user.streak === 1 ? "day" : "days"}</span>
                 </div>
               </div>
               <div className="w-14 h-14 bg-amber-500/10 rounded-2xl flex items-center justify-center border border-amber-500/20 shadow-inner group-hover:scale-110 transition-transform duration-300">
@@ -136,13 +142,13 @@ export function ProgressDashboard() {
             <CardHeader className="border-b border-border/30 bg-background/30">
               <CardTitle className="flex items-center space-x-2 text-base font-bold">
                 <Trophy className="w-5 h-5 text-amber-400" />
-                <span>Today's Target</span>
+                <span>Today's Target (UTC)</span>
               </CardTitle>
             </CardHeader>
-            <CardContent className="p-6 space-y-6">
+            <CardContent className="p-4 sm:p-6 space-y-6">
               <div>
                 <div className="flex justify-between items-end mb-2">
-                  <span className="text-sm font-semibold text-muted-foreground">Daily Challenges</span>
+                  <span className="text-sm font-semibold text-muted-foreground">Successful runs</span>
                   <span className="text-xl font-bold text-primary" data-testid="text-daily-progress">
                     {dailyProgress}<span className="text-sm text-muted-foreground">/5</span>
                   </span>
@@ -155,10 +161,10 @@ export function ProgressDashboard() {
                 </div>
               </div>
               
-              <div className="grid grid-cols-2 gap-4 pt-4 border-t border-border/30">
+              <div className="grid grid-cols-2 gap-2 pt-4 border-t border-border/30">
                 <div className="bg-background/40 p-3 rounded-xl border border-border/30">
                   <p className="text-xs text-muted-foreground mb-1 uppercase tracking-wider font-semibold">XP Gained</p>
-                  <p className="text-lg font-bold text-emerald-400">+{dailyXP} XP</p>
+                  <p data-testid="text-daily-xp" className="text-lg font-bold text-emerald-400">+{daily.xp} XP</p>
                 </div>
                 <div className="bg-background/40 p-3 rounded-xl border border-border/30">
                   <p className="text-xs text-muted-foreground mb-1 uppercase tracking-wider font-semibold">Next Level</p>
@@ -177,7 +183,7 @@ export function ProgressDashboard() {
                   Language Mastery
                 </CardTitle>
               </CardHeader>
-              <CardContent className="p-6">
+              <CardContent className="p-3 sm:p-6">
                 <div className="space-y-4">
                   {Object.entries(progress.languagesUsed).sort((a, b) => b[1] - a[1]).map(([lang, count], i) => {
                     const maxCount = Math.max(...Object.values(progress.languagesUsed || {}));
@@ -219,10 +225,10 @@ export function ProgressDashboard() {
                 Badges & Achievements
               </CardTitle>
             </CardHeader>
-            <CardContent className="p-6">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <CardContent className="p-3 sm:p-6">
+              <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-2 sm:gap-4">
                 {/* Bug Hunter */}
-                <div className={`relative overflow-hidden group bg-background/40 rounded-2xl p-5 border border-border/50 text-center transition-all duration-300 hover:shadow-lg ${(progress?.bugsFixed || 0) >= 50 ? 'hover:-translate-y-1' : 'opacity-60 grayscale'}`}>
+                <div className={`relative overflow-hidden group bg-background/40 rounded-2xl p-2 sm:p-4 border border-border/50 text-center transition-all duration-300 hover:shadow-lg ${(progress?.bugsFixed || 0) >= 50 ? 'hover:-translate-y-1' : 'opacity-60 grayscale'}`}>
                   {(progress?.bugsFixed || 0) >= 50 && (
                     <div className="absolute inset-0 bg-gradient-to-br from-amber-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
                   )}
@@ -232,14 +238,14 @@ export function ProgressDashboard() {
                     <Bug className={`w-8 h-8 ${(progress?.bugsFixed || 0) >= 50 ? 'text-amber-400' : 'text-muted-foreground'}`} />
                   </div>
                   <p className="text-sm font-bold mb-1">Bug Hunter</p>
-                  <p className="text-xs text-muted-foreground mb-3">Fix 50+ bugs</p>
+                  <p className="text-xs text-muted-foreground mb-3">Run 50+ debug reviews</p>
                   <Badge className={`w-full justify-center ${(progress?.bugsFixed || 0) >= 50 ? 'bg-amber-500/20 text-amber-500 hover:bg-amber-500/30' : 'bg-muted text-muted-foreground'}`}>
                     {(progress?.bugsFixed || 0) >= 50 ? 'Unlocked' : `${progress?.bugsFixed || 0}/50`}
                   </Badge>
                 </div>
 
                 {/* Code Master */}
-                <div className={`relative overflow-hidden group bg-background/40 rounded-2xl p-5 border border-border/50 text-center transition-all duration-300 hover:shadow-lg ${(progress?.problemsSolved || 0) >= 100 ? 'hover:-translate-y-1' : 'opacity-60 grayscale'}`}>
+                <div className={`relative overflow-hidden group bg-background/40 rounded-2xl p-2 sm:p-4 border border-border/50 text-center transition-all duration-300 hover:shadow-lg ${(progress?.problemsSolved || 0) >= 100 ? 'hover:-translate-y-1' : 'opacity-60 grayscale'}`}>
                   {(progress?.problemsSolved || 0) >= 100 && (
                     <div className="absolute inset-0 bg-gradient-to-br from-blue-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
                   )}
@@ -249,14 +255,14 @@ export function ProgressDashboard() {
                     <Trophy className={`w-8 h-8 ${(progress?.problemsSolved || 0) >= 100 ? 'text-blue-400' : 'text-muted-foreground'}`} />
                   </div>
                   <p className="text-sm font-bold mb-1">Code Master</p>
-                  <p className="text-xs text-muted-foreground mb-3">Solve 100+ problems</p>
+                  <p className="text-xs text-muted-foreground mb-3">100 successful runs</p>
                   <Badge className={`w-full justify-center ${(progress?.problemsSolved || 0) >= 100 ? 'bg-blue-500/20 text-blue-500 hover:bg-blue-500/30' : 'bg-muted text-muted-foreground'}`}>
                     {(progress?.problemsSolved || 0) >= 100 ? 'Unlocked' : `${progress?.problemsSolved || 0}/100`}
                   </Badge>
                 </div>
 
                 {/* Speed Demon */}
-                <div className={`relative overflow-hidden group bg-background/40 rounded-2xl p-5 border border-border/50 text-center transition-all duration-300 hover:shadow-lg ${(progress?.problemsSolved || 0) >= 25 ? 'hover:-translate-y-1' : 'opacity-60 grayscale'}`}>
+                <div className={`relative overflow-hidden group bg-background/40 rounded-2xl p-2 sm:p-4 border border-border/50 text-center transition-all duration-300 hover:shadow-lg ${(progress?.problemsSolved || 0) >= 25 ? 'hover:-translate-y-1' : 'opacity-60 grayscale'}`}>
                   {(progress?.problemsSolved || 0) >= 25 && (
                     <div className="absolute inset-0 bg-gradient-to-br from-green-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
                   )}
@@ -266,14 +272,14 @@ export function ProgressDashboard() {
                     <Zap className={`w-8 h-8 ${(progress?.problemsSolved || 0) >= 25 ? 'text-green-400' : 'text-muted-foreground'}`} />
                   </div>
                   <p className="text-sm font-bold mb-1">Speed Demon</p>
-                  <p className="text-xs text-muted-foreground mb-3">Solve 25+ problems</p>
+                  <p className="text-xs text-muted-foreground mb-3">25 successful runs</p>
                   <Badge className={`w-full justify-center ${(progress?.problemsSolved || 0) >= 25 ? 'bg-green-500/20 text-green-500 hover:bg-green-500/30' : 'bg-muted text-muted-foreground'}`}>
                     {(progress?.problemsSolved || 0) >= 25 ? 'Unlocked' : `${progress?.problemsSolved || 0}/25`}
                   </Badge>
                 </div>
 
                 {/* Algorithm Expert */}
-                <div className="relative overflow-hidden group bg-background/40 rounded-2xl p-5 border border-border/50 text-center opacity-50 grayscale">
+                <div className="relative overflow-hidden group bg-background/40 rounded-2xl p-2 sm:p-4 border border-border/50 text-center opacity-50 grayscale">
                   <div className="w-16 h-16 bg-muted rounded-2xl flex items-center justify-center mx-auto mb-3 border border-border shadow-inner">
                     <Lock className="w-8 h-8 text-muted-foreground" />
                   </div>
@@ -288,7 +294,7 @@ export function ProgressDashboard() {
           </Card>
 
           {/* Recent Activity */}
-          {submissions.length > 0 && (
+          {recentHistory.length > 0 && (
             <Card className="bg-card/40 backdrop-blur-xl border border-border/50 shadow-xl overflow-hidden animate-slide-in-up" style={{ animationDelay: '0.3s' }}>
               <CardHeader className="border-b border-border/30 bg-background/30">
                 <CardTitle className="text-base font-bold flex items-center gap-2">
@@ -298,8 +304,8 @@ export function ProgressDashboard() {
               </CardHeader>
               <CardContent className="p-0">
                 <div className="divide-y divide-border/30">
-                  {submissions.slice(0, 5).map((submission, index) => (
-                    <div key={submission.id || index} className="flex items-center justify-between p-4 hover:bg-muted/30 transition-colors">
+                  {recentHistory.map((submission) => (
+                    <div key={submission.id} className="flex flex-wrap gap-2 items-center justify-between p-3 sm:p-4 hover:bg-muted/30 transition-colors">
                       <div className="flex items-center space-x-4">
                         <div className="w-10 h-10 rounded-full bg-background border border-border flex items-center justify-center shadow-sm">
                           <Code className="w-5 h-5 text-muted-foreground" />

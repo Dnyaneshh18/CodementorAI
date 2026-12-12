@@ -3,10 +3,11 @@ import { randomUUID } from "crypto";
 import session from "express-session";
 import createMemoryStore from "memorystore";
 import { DatabaseStorage } from "./pg-storage";
+import { executionUpdates } from "./execution-progress";
 
 const MemoryStore = createMemoryStore(session);
 
-export interface IStorage {
+export interface AccountStorage {
   getUser(id: string): Promise<User | undefined>;
   getUserByUsername(username: string): Promise<User | undefined>;
   getUserByEmail(email: string): Promise<User | undefined>;
@@ -32,6 +33,12 @@ export interface IStorage {
   getLearningAnalyticsByUser(userId: string, days?: number): Promise<LearningAnalytics[]>;
   updateLearningAnalytics(userId: string, language: string, data: Partial<LearningAnalytics>): Promise<LearningAnalytics>;
   
+  sessionStore: session.Store;
+}
+
+export interface IStorage extends AccountStorage {
+  recordExecution(history: InsertExecutionHistory): Promise<ExecutionHistory>;
+
   // Battle methods
   createBattle(battle: InsertBattle): Promise<Battle>;
   getBattle(id: string): Promise<Battle | undefined>;
@@ -50,8 +57,6 @@ export interface IStorage {
   searchProblemBank(query: string, limit?: number): Promise<ProblemBankEntry[]>;
   saveProblemToBank(entry: InsertProblemBank): Promise<ProblemBankEntry | undefined>;
   incrementProblemUsage(id: string): Promise<void>;
-  
-  sessionStore: session.Store;
 }
 
 export class MemStorage implements IStorage {
@@ -140,9 +145,9 @@ export class MemStorage implements IStorage {
   }
 
   async getCodeSubmissionsByUser(userId: string): Promise<CodeSubmission[]> {
-    return Array.from(this.codeSubmissions.values()).filter(
-      (submission) => submission.userId === userId,
-    );
+    return Array.from(this.codeSubmissions.values())
+      .filter((submission) => submission.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 
   async getCodeSubmission(id: string): Promise<CodeSubmission | undefined> {
@@ -166,6 +171,8 @@ export class MemStorage implements IStorage {
       achievements: (progress.achievements as string[]) || [],
       totalExecutions: progress.totalExecutions || 0,
       successfulExecutions: progress.successfulExecutions || 0,
+      lastSuccessfulDay: progress.lastSuccessfulDay ?? null,
+      dailySuccesses: progress.dailySuccesses ?? 0,
       averageExecutionTime: progress.averageExecutionTime || 0,
       favoriteLanguage: progress.favoriteLanguage || null,
       lastActive: progress.lastActive || new Date()
@@ -183,6 +190,20 @@ export class MemStorage implements IStorage {
     const updatedProgress = { ...progress, ...updates };
     this.userProgress.set(progress.id, updatedProgress);
     return updatedProgress;
+  }
+
+  async recordExecution(history: InsertExecutionHistory) {
+    const userId = history.userId;
+    const progress = Array.from(this.userProgress.values()).find((p) => p.userId === userId);
+    if (!progress || !this.users.has(userId)) throw new Error("Missing user progress");
+    const run = await this.createExecutionHistory(history);
+    // Read and apply the latest values synchronously, even for concurrent completions.
+    const user = this.users.get(userId)!;
+    const current = this.userProgress.get(progress.id)!;
+    const updates = executionUpdates(user, current, run);
+    this.userProgress.set(progress.id, { ...current, ...updates.progress });
+    if (updates.user) this.users.set(userId, { ...user, ...updates.user });
+    return run;
   }
 
   // Execution History methods
@@ -288,7 +309,7 @@ export class MemStorage implements IStorage {
       endedAt: null,
       status: "waiting",
       createdAt: new Date(),
-      startingCode: (battle.startingCode as Record<string, string>) || null,
+      startingCode: battle.startingCode ?? null,
       testCases: battle.testCases ?? null,
       optimalSolution: battle.optimalSolution || null,
       optimalSolutions: battle.optimalSolutions ?? null

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -109,6 +109,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
       language,
       analysisType,
     });
+    void queryClient.invalidateQueries({ queryKey: ["/api/progress"] });
     return await res.json();
   }
 
@@ -270,7 +271,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
   const safeRecommendations = conceptResult ? toSafeStringList(conceptResult.recommendations) : [];
 
   return (
-    <div className="w-96 border-l border-border bg-card/50 p-6 space-y-6 overflow-y-auto">
+    <div className="w-full bg-card/50 p-4 xl:p-6 space-y-6 break-words">
       {/* Opt-in Client-Side WebGPU AI Toggle */}
       <div className="p-3 rounded-lg border border-border bg-background/60 space-y-2">
         <div className="flex items-center justify-between gap-2">

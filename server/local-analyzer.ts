@@ -4,6 +4,11 @@ import { join } from "path";
 import os from "os";
 import { randomUUID } from "crypto";
 import * as esbuild from "esbuild";
+import { parser as javascript } from "@lezer/javascript";
+import { parser as python } from "@lezer/python";
+import { parser as cpp } from "@lezer/cpp";
+import { parser as java } from "@lezer/java";
+import { normalizeLanguage } from "./code-execution";
 import type { ComplexityResponse, ConceptResponse, DebugResponse } from "./gemini";
 
 const tempDir = join(os.tmpdir(), "codementor-syntax");
@@ -52,9 +57,8 @@ export async function checkSyntaxLocally(code: string, language: string): Promis
     }
     if (lang === "python" || lang === "py") {
       const file = join(tempDir, `${id}.py`);
-      const pyc = join(tempDir, "__pycache__");
       writeFileSync(file, code);
-      const res = await runSyntaxCmd("python", ["-m", "py_compile", file]);
+      const res = await runSyntaxCmd(process.platform === "win32" ? "python" : "python3", ["-m", "py_compile", file]);
       safeUnlink(file);
       return res.ok ? null : res.error;
     }
@@ -92,57 +96,49 @@ export async function checkSyntaxLocally(code: string, language: string): Promis
   return null;
 }
 
-function estimateLoopNesting(code: string): { maxDepth: number; hasSort: boolean; hasRecursion: boolean } {
-  const lines = code.split(/\r?\n/);
-  let braceDepth = 0;
-  const loopDepths: number[] = [];
+const parsers = { javascript, typescript: javascript.configure({ dialect: "ts" }), python, java, cpp, c: cpp };
+const loopNodes = new Set(["ForStatement", "ForRangeLoop", "EnhancedForStatement", "WhileStatement", "DoStatement"]);
+const functionNodes = new Set(["FunctionDeclaration", "FunctionDefinition", "FunctionExpression", "MethodDeclaration", "ArrowFunction"]);
+
+// Count enclosing statements, not lines or braces. The grammars understand
+// indentation, inline/unbraced bodies, comments, strings and do ... while.
+function estimateLoopNesting(code: string, language: string) {
+  const lang = normalizeLanguage(language);
+  let depth = 0;
   let maxDepth = 0;
-
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line || line.startsWith("//") || line.startsWith("#")) continue;
-
-    if (/\b(for|while)\b/.test(line)) {
-      loopDepths.push(braceDepth);
-      if (loopDepths.length > maxDepth) maxDepth = loopDepths.length;
-    }
-    for (const ch of line) {
-      if (ch === "{") braceDepth++;
-      else if (ch === "}") {
-        braceDepth = Math.max(0, braceDepth - 1);
-        while (loopDepths.length > 0 && loopDepths[loopDepths.length - 1] >= braceDepth) {
-          loopDepths.pop();
-        }
+  let sortDepth = -1;
+  let hasRecursion = false;
+  let incomplete = !lang;
+  const functions: Array<{ name: string; depth: number }> = [];
+  const tree = lang && parsers[lang].parse(code);
+  tree?.iterate({
+    enter(ref) {
+      if (ref.type.isError) incomplete = true;
+      if (functionNodes.has(ref.name)) {
+        const node = ref.node;
+        const id = node.getChild("VariableDefinition") ?? node.getChild("VariableName") ?? node.getChild("Definition")
+          ?? node.getChild("FunctionDeclarator")?.getChild("Identifier");
+        functions.push({ name: id ? code.slice(id.from, id.to) : "", depth });
+        depth = 0;
       }
-    }
-  }
-
-  // Python indentation fallback if no curly braces were used
-  if (!code.includes("{") && /\b(for|while)\b/.test(code)) {
-    let pyMax = 0;
-    const indentStack: number[] = [];
-    for (const raw of lines) {
-      const trimmed = raw.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const indent = raw.search(/\S/);
-      while (indentStack.length > 0 && indent <= indentStack[indentStack.length - 1]) {
-        indentStack.pop();
+      if (loopNodes.has(ref.name)) depth++;
+      if (ref.name.endsWith("ComprehensionExpression")) depth += ref.node.getChildren("for").length;
+      maxDepth = Math.max(maxDepth, depth);
+      if (ref.name === "CallExpression" || ref.name === "MethodInvocation") {
+        const callee = ref.node.getChild("MethodName") ?? ref.node.firstChild;
+        if (!callee) return;
+        const name = code.slice(callee.from, callee.to);
+        if (/(?:^|\.|::)sort(?:ed)?$/.test(name)) sortDepth = Math.max(sortDepth, depth);
+        if (name && name === functions.at(-1)?.name) hasRecursion = true;
       }
-      if (/^(for|while)\b/.test(trimmed)) {
-        indentStack.push(indent);
-        if (indentStack.length > pyMax) pyMax = indentStack.length;
-      }
-    }
-    maxDepth = Math.max(maxDepth, pyMax);
-  }
-
-  const hasSort = /\.(sort|sorted)\b|\bArrays\.sort\b|\bsort\s*\(/.test(code);
-  const fnMatch = code.match(/(?:function|def)\s+([a-zA-Z_]\w*)/);
-  const hasRecursion = Boolean(
-    fnMatch && new RegExp(`\\b${fnMatch[1]}\\s*\\(`).test(code.slice(code.indexOf(fnMatch[0]) + fnMatch[0].length))
-  );
-
-  return { maxDepth, hasSort, hasRecursion };
+    },
+    leave(ref) {
+      if (loopNodes.has(ref.name)) depth--;
+      if (ref.name.endsWith("ComprehensionExpression")) depth -= ref.node.getChildren("for").length;
+      if (functionNodes.has(ref.name)) depth = functions.pop()!.depth;
+    },
+  });
+  return { maxDepth, sortDepth, hasRecursion, incomplete };
 }
 
 export function analyzeLocally(
@@ -155,11 +151,12 @@ export function analyzeLocally(
   complexity: ComplexityResponse;
   concepts: ConceptResponse;
 } {
-  const { maxDepth, hasSort, hasRecursion } = estimateLoopNesting(code);
+  const { maxDepth, sortDepth, hasRecursion, incomplete } = estimateLoopNesting(code, language);
+  const hasSort = sortDepth >= 0;
 
   let timeComplexity = "O(1)";
-  if (hasSort && maxDepth <= 1) {
-    timeComplexity = "O(n log n)";
+  if (hasSort && sortDepth + 1 >= maxDepth) {
+    timeComplexity = sortDepth === 0 ? "O(n log n)" : `O(n^${sortDepth + 1} log n)`;
   } else if (maxDepth === 1) {
     timeComplexity = "O(n)";
   } else if (maxDepth === 2) {
@@ -220,14 +217,14 @@ export function analyzeLocally(
   const complexity: ComplexityResponse = {
     timeComplexity,
     spaceComplexity,
-    analysis: `Static analysis detected loop nesting depth ${maxDepth}${hasSort ? " with sorting" : ""}${
+    analysis: `Static estimate assuming linear loop bounds: nesting depth ${maxDepth}${hasSort ? " with sorting" : ""}${
       hasRecursion ? " and recursion" : ""
     }, yielding estimated ${timeComplexity} time and ${spaceComplexity} auxiliary space.`,
   };
 
   return {
     // Only auto-serve simple non-recursive snippets directly; recursive/complex logic still goes to AI when available
-    canServeDirectly: !hasRecursion && maxDepth <= 2,
+    canServeDirectly: !syntaxError && !incomplete && !hasRecursion && maxDepth <= 2,
     debug,
     complexity,
     concepts: { concepts, recommendations },
