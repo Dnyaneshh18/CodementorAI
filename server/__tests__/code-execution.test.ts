@@ -2,7 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { PassThrough } from "node:stream";
-import { codeExecutionService as runner } from "../code-execution";
+import { codeExecutionService as runner, nativeCompileFlags } from "../code-execution";
+
+test("Windows native binaries avoid conflicting MinGW runtime DLLs", () => {
+  assert.deepEqual(nativeCompileFlags("cpp", "win32"), ["-static", "-static-libgcc", "-static-libstdc++"]);
+  assert.deepEqual(nativeCompileFlags("c", "win32"), ["-static", "-static-libgcc"]);
+  assert.deepEqual(nativeCompileFlags("cpp", "linux"), []);
+});
 
 process.env.EXECUTION_BACKEND = "local";
 const programs = [
