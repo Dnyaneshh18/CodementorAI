@@ -1,10 +1,20 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Loader2, BarChart3, Lightbulb, Tags, AlertTriangle, Bot } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
+import { Progress } from "@/components/ui/progress";
+import { Loader2, BarChart3, Lightbulb, Tags, AlertTriangle, Bot, Cpu, Copy, Check } from "lucide-react";
+import {
+  isWebGpuSupported,
+  isWebGpuAdapterReady,
+  getBrowserAiStatus,
+  runBrowserAiAnalysis,
+  type BrowserAiAnalysisType,
+  type BrowserAiStatus,
+} from "@/lib/browser-ai";
 
 interface AIAnalysisPanelProps {
   code: string;
@@ -28,98 +38,299 @@ interface ConceptResult {
   recommendations: string[];
 }
 
+function formatBrowserModelName(modelId: string | null): string | null {
+  if (!modelId) return null;
+  return modelId.replace(/-Instruct.*$/i, "");
+}
+
+function toSafeStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => (typeof item === "string" ? item.trim() : item != null ? String(item).trim() : ""))
+    .filter((item) => item.length > 0);
+}
+
 export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
   const [debugResult, setDebugResult] = useState<DebugResult | null>(null);
   const [complexityResult, setComplexityResult] = useState<ComplexityResult | null>(null);
   const [conceptResult, setConceptResult] = useState<ConceptResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [useBrowserAi, setUseBrowserAi] = useState(false);
+  const [browserProgress, setBrowserProgress] = useState<{ progress: number; text: string } | null>(null);
+  const [webGpuAdapterReady, setWebGpuAdapterReady] = useState<boolean>(isWebGpuSupported());
+  const [browserAiStatus, setBrowserAiStatus] = useState<BrowserAiStatus>(() => getBrowserAiStatus());
+  const [copiedCorrectedCode, setCopiedCorrectedCode] = useState(false);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const refreshBrowserAiStatus = () => {
+    setBrowserAiStatus(getBrowserAiStatus());
+  };
+
+  useEffect(() => {
+    let active = true;
+    if (!isWebGpuSupported()) {
+      setWebGpuAdapterReady(false);
+      refreshBrowserAiStatus();
+      return;
+    }
+    isWebGpuAdapterReady().then((ready) => {
+      if (!active) return;
+      setWebGpuAdapterReady(ready);
+      if (!ready) setUseBrowserAi(false);
+      refreshBrowserAiStatus();
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  async function runAnalysisRequest(analysisType: BrowserAiAnalysisType) {
+    setErrorMessage(null);
+    if (useBrowserAi) {
+      const result = await runBrowserAiAnalysis(code, language, analysisType, (report) => {
+        setBrowserProgress(report);
+        refreshBrowserAiStatus();
+      });
+      setBrowserProgress(null);
+      refreshBrowserAiStatus();
+      return result;
+    }
+
+    const res = await apiRequest("POST", "/api/analyze", {
+      code,
+      language,
+      analysisType,
+    });
+    return await res.json();
+  }
 
   const debugMutation = useMutation({
     mutationFn: async () => {
-      setErrorMessage(null);
-      const res = await apiRequest("POST", "/api/analyze", { 
-        code, 
-        language, 
-        analysisType: "debug" 
-      });
-      const result = await res.json();
-      return result.debug;
+      const result = await runAnalysisRequest("debug");
+      return result?.debug ?? null;
     },
-    onSuccess: (data) => setDebugResult(data),
-    onError: (err: Error) => setErrorMessage(err.message),
+    onSuccess: (data) => {
+      if (data && typeof data === "object") {
+        setDebugResult(data as DebugResult);
+      }
+      refreshBrowserAiStatus();
+    },
+    onError: (err: Error) => {
+      setBrowserProgress(null);
+      refreshBrowserAiStatus();
+      setErrorMessage(err.message);
+    },
   });
 
   const complexityMutation = useMutation({
     mutationFn: async () => {
-      setErrorMessage(null);
-      const res = await apiRequest("POST", "/api/analyze", { 
-        code, 
-        language, 
-        analysisType: "complexity" 
-      });
-      const result = await res.json();
-      return result.complexity;
+      const result = await runAnalysisRequest("complexity");
+      return result?.complexity ?? null;
     },
-    onSuccess: (data) => setComplexityResult(data),
-    onError: (err: Error) => setErrorMessage(err.message),
+    onSuccess: (data) => {
+      if (data && typeof data === "object") {
+        setComplexityResult(data as ComplexityResult);
+      }
+      refreshBrowserAiStatus();
+    },
+    onError: (err: Error) => {
+      setBrowserProgress(null);
+      refreshBrowserAiStatus();
+      setErrorMessage(err.message);
+    },
   });
 
   const recommendationsMutation = useMutation({
     mutationFn: async () => {
-      setErrorMessage(null);
-      const res = await apiRequest("POST", "/api/analyze", { 
-        code, 
-        language, 
-        analysisType: "concepts" 
-      });
-      const result = await res.json();
-      return result.concepts;
+      const result = await runAnalysisRequest("concepts");
+      return result?.concepts ?? null;
     },
-    onSuccess: (data) => setConceptResult(data),
-    onError: (err: Error) => setErrorMessage(err.message),
+    onSuccess: (data) => {
+      if (data && typeof data === "object") {
+        setConceptResult(data as ConceptResult);
+      }
+      refreshBrowserAiStatus();
+    },
+    onError: (err: Error) => {
+      setBrowserProgress(null);
+      refreshBrowserAiStatus();
+      setErrorMessage(err.message);
+    },
   });
 
   // Comprehensive AI analysis mutation
   const comprehensiveAnalysisMutation = useMutation({
     mutationFn: async () => {
-      setErrorMessage(null);
-      const res = await apiRequest("POST", "/api/analyze", { 
-        code, 
-        language, 
-        analysisType: "all" 
-      });
-      return await res.json();
+      return await runAnalysisRequest("all");
     },
     onSuccess: (data) => {
-      if (data.debug) setDebugResult(data.debug);
-      if (data.complexity) setComplexityResult(data.complexity);
-      if (data.concepts) setConceptResult(data.concepts);
+      if (data && typeof data === "object") {
+        if (data.debug && typeof data.debug === "object") {
+          setDebugResult(data.debug as DebugResult);
+        }
+        if (data.complexity && typeof data.complexity === "object") {
+          setComplexityResult(data.complexity as ComplexityResult);
+        }
+        if (data.concepts && typeof data.concepts === "object") {
+          setConceptResult(data.concepts as ConceptResult);
+        }
+      }
+      refreshBrowserAiStatus();
     },
-    onError: (err: Error) => setErrorMessage(err.message),
+    onError: (err: Error) => {
+      setBrowserProgress(null);
+      refreshBrowserAiStatus();
+      setErrorMessage(err.message);
+    },
   });
 
+  const isAnyPending =
+    debugMutation.isPending ||
+    complexityMutation.isPending ||
+    recommendationsMutation.isPending ||
+    comprehensiveAnalysisMutation.isPending;
+
   const handleDebug = () => {
-    if (!code.trim()) return;
+    if (!code.trim() || (useBrowserAi ? isAnyPending : debugMutation.isPending)) return;
     debugMutation.mutate();
   };
 
   const handleAnalyzeComplexity = () => {
-    if (!code.trim()) return;
+    if (!code.trim() || (useBrowserAi ? isAnyPending : complexityMutation.isPending)) return;
     complexityMutation.mutate();
   };
 
   const handleGetRecommendations = () => {
-    if (!code.trim()) return;
+    if (!code.trim() || (useBrowserAi ? isAnyPending : recommendationsMutation.isPending)) return;
     recommendationsMutation.mutate();
   };
 
+  const handleComprehensiveAnalysis = () => {
+    if (!code.trim() || (useBrowserAi ? isAnyPending : comprehensiveAnalysisMutation.isPending)) return;
+    comprehensiveAnalysisMutation.mutate();
+  };
+
+  const handleCopyCorrectedCode = async (text: string) => {
+    if (!text || typeof navigator === "undefined" || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCorrectedCode(true);
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+      copyTimeoutRef.current = setTimeout(() => {
+        setCopiedCorrectedCode(false);
+        copyTimeoutRef.current = null;
+      }, 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const loadedModelName = formatBrowserModelName(browserAiStatus.modelId);
+  const browserAiStatusText =
+    browserAiStatus.loaded && loadedModelName
+      ? browserAiStatus.adapterLabel
+        ? `${loadedModelName} · ${browserAiStatus.adapterLabel}`
+        : loadedModelName
+      : webGpuAdapterReady
+        ? "WebGPU ready (1-time local cache)"
+        : isWebGpuSupported()
+          ? "No active GPU adapter (restart browser or use Server AI)"
+          : "WebGPU unavailable (using server AI)";
+
+  const safeTimeComplexity =
+    complexityResult && typeof complexityResult.timeComplexity === "string" && complexityResult.timeComplexity.trim()
+      ? complexityResult.timeComplexity
+      : "N/A";
+  const safeSpaceComplexity =
+    complexityResult && typeof complexityResult.spaceComplexity === "string" && complexityResult.spaceComplexity.trim()
+      ? complexityResult.spaceComplexity
+      : "N/A";
+  const safeComplexityAnalysis =
+    complexityResult && typeof complexityResult.analysis === "string"
+      ? complexityResult.analysis
+      : "";
+
+  const safeDebugExplanation =
+    debugResult && typeof debugResult.explanation === "string" ? debugResult.explanation : "";
+  const safeDebugCorrectedCode =
+    debugResult && typeof debugResult.correctedCode === "string" ? debugResult.correctedCode : "";
+  const safeDebugSuggestions = debugResult ? toSafeStringList(debugResult.suggestions) : [];
+
+  const safeConcepts = conceptResult ? toSafeStringList(conceptResult.concepts) : [];
+  const safeRecommendations = conceptResult ? toSafeStringList(conceptResult.recommendations) : [];
+
   return (
     <div className="w-96 border-l border-border bg-card/50 p-6 space-y-6 overflow-y-auto">
+      {/* Opt-in Client-Side WebGPU AI Toggle */}
+      <div className="p-3 rounded-lg border border-border bg-background/60 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Cpu className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+            <span className="text-xs font-semibold text-foreground truncate">
+              Browser AI (Free / Unlimited)
+            </span>
+          </div>
+          <Switch
+            checked={useBrowserAi}
+            disabled={!isWebGpuSupported() || isAnyPending}
+            onCheckedChange={async (checked) => {
+              if (isAnyPending) return;
+              setErrorMessage(null);
+              if (!checked) {
+                setUseBrowserAi(false);
+                refreshBrowserAiStatus();
+                return;
+              }
+              const ready = await isWebGpuAdapterReady();
+              setWebGpuAdapterReady(ready);
+              refreshBrowserAiStatus();
+              if (!ready) {
+                setUseBrowserAi(false);
+                setErrorMessage(
+                  "Your browser currently has no active WebGPU GPU adapter. Exit Chrome/Edge completely (or check chrome://gpu / Hardware Acceleration) and reopen, or use Server AI."
+                );
+                return;
+              }
+              setUseBrowserAi(true);
+            }}
+            data-testid="switch-browser-ai"
+          />
+        </div>
+        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <span className="truncate" title={browserAiStatusText}>
+            {browserAiStatusText}
+          </span>
+          {useBrowserAi && (
+            <Badge variant="secondary" className="text-[10px] flex-shrink-0 bg-emerald-500/15 text-emerald-400 border-emerald-500/30">
+              Local GPU
+            </Badge>
+          )}
+        </div>
+        {browserProgress && browserProgress.progress < 100 && (
+          <div className="space-y-1 pt-1">
+            <Progress value={browserProgress.progress} className="h-1.5" />
+            <p className="text-[10px] text-muted-foreground truncate">
+              {browserProgress.progress}% — {browserProgress.text}
+            </p>
+          </div>
+        )}
+      </div>
+
       {/* Action Buttons */}
       <div className="space-y-3">
         <Button
           onClick={handleDebug}
-          disabled={debugMutation.isPending || !code.trim()}
+          disabled={(useBrowserAi ? isAnyPending : debugMutation.isPending) || !code.trim()}
           className="w-full flex items-center space-x-2 interactive-button ripple animate-glow"
           data-testid="button-debug"
         >
@@ -133,7 +344,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
 
         <Button
           onClick={handleAnalyzeComplexity}
-          disabled={complexityMutation.isPending || !code.trim()}
+          disabled={(useBrowserAi ? isAnyPending : complexityMutation.isPending) || !code.trim()}
           className="w-full flex items-center space-x-2 interactive-button ripple"
           variant="outline"
           data-testid="button-complexity"
@@ -148,7 +359,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
 
         <Button
           onClick={handleGetRecommendations}
-          disabled={recommendationsMutation.isPending || !code.trim()}
+          disabled={(useBrowserAi ? isAnyPending : recommendationsMutation.isPending) || !code.trim()}
           className="w-full flex items-center space-x-2 interactive-button ripple"
           variant="outline"
           data-testid="button-recommendations"
@@ -162,8 +373,8 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
         </Button>
 
         <Button
-          onClick={() => comprehensiveAnalysisMutation.mutate()}
-          disabled={comprehensiveAnalysisMutation.isPending || !code.trim()}
+          onClick={handleComprehensiveAnalysis}
+          disabled={(useBrowserAi ? isAnyPending : comprehensiveAnalysisMutation.isPending) || !code.trim()}
           className="w-full flex items-center space-x-2 interactive-button ripple bg-gradient-to-r from-primary to-chart-2 hover:from-primary/80 hover:to-chart-2/80"
           data-testid="button-comprehensive-analysis"
         >
@@ -178,8 +389,41 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
         </Button>
 
         {errorMessage && (
-          <div className="p-3 rounded-md bg-destructive/10 border border-destructive/30 text-destructive text-xs">
-            {errorMessage}
+          <div className="p-3 rounded-md bg-destructive/10 border border-destructive/30 text-destructive text-xs space-y-2">
+            <div>{errorMessage}</div>
+            {useBrowserAi && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isAnyPending}
+                className="w-full h-7 text-xs border-border text-foreground hover:bg-background/60"
+                onClick={() => {
+                  setUseBrowserAi(false);
+                  setErrorMessage(null);
+                  refreshBrowserAiStatus();
+                }}
+              >
+                Switch back to Server AI
+              </Button>
+            )}
+            {!useBrowserAi && webGpuAdapterReady && /429|quota|rate limit/i.test(errorMessage) && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isAnyPending}
+                className="w-full h-7 text-xs border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10"
+                onClick={() => {
+                  setUseBrowserAi(true);
+                  setErrorMessage(null);
+                  refreshBrowserAiStatus();
+                }}
+              >
+                <Cpu className="w-3.5 h-3.5 mr-1.5" />
+                Switch to Browser AI (Free / Unlimited)
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -197,24 +441,24 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
             <div className="space-y-2">
               <div className="flex justify-between items-center">
                 <span className="text-sm text-muted-foreground">Time Complexity:</span>
-                <Badge 
-                  variant={complexityResult.timeComplexity.includes("2^") ? "destructive" : "default"}
+                <Badge
+                  variant={safeTimeComplexity.includes("2^") ? "destructive" : "default"}
                   className="font-mono"
                   data-testid="badge-time-complexity"
                 >
-                  {complexityResult.timeComplexity}
+                  {safeTimeComplexity}
                 </Badge>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-sm text-muted-foreground">Space Complexity:</span>
                 <Badge variant="secondary" className="font-mono" data-testid="badge-space-complexity">
-                  {complexityResult.spaceComplexity}
+                  {safeSpaceComplexity}
                 </Badge>
               </div>
             </div>
             <div className="bg-muted/50 rounded-md p-3">
               <p className="text-xs text-muted-foreground" data-testid="text-complexity-analysis">
-                {complexityResult.analysis}
+                {safeComplexityAnalysis}
               </p>
             </div>
           </CardContent>
@@ -233,14 +477,46 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
           <CardContent className="space-y-3">
             <div className="bg-muted/50 rounded-md p-3">
               <p className="text-xs text-muted-foreground" data-testid="text-debug-explanation">
-                {debugResult.explanation}
+                {safeDebugExplanation}
               </p>
             </div>
-            {debugResult.suggestions.length > 0 && (
+            {safeDebugCorrectedCode.trim().length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-medium text-foreground">Corrected Code:</h4>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                    onClick={() => handleCopyCorrectedCode(safeDebugCorrectedCode)}
+                  >
+                    {copiedCorrectedCode ? (
+                      <>
+                        <Check className="w-3 h-3 mr-1 text-emerald-400" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3 mr-1" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </Button>
+                </div>
+                <pre
+                  className="max-h-60 overflow-auto rounded-md border border-border/60 bg-background/80 p-2.5 text-[11px] font-mono text-foreground whitespace-pre"
+                  data-testid="text-debug-corrected-code"
+                >
+                  <code>{safeDebugCorrectedCode}</code>
+                </pre>
+              </div>
+            )}
+            {safeDebugSuggestions.length > 0 && (
               <div className="space-y-2">
                 <h4 className="text-xs font-medium text-foreground">Suggestions:</h4>
                 <div className="space-y-1">
-                  {debugResult.suggestions.map((suggestion, index) => (
+                  {safeDebugSuggestions.map((suggestion, index) => (
                     <div key={index} className="text-xs text-muted-foreground p-2 bg-accent/50 rounded">
                       • {suggestion}
                     </div>
@@ -264,7 +540,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
             </CardHeader>
             <CardContent>
               <div className="flex flex-wrap gap-2" data-testid="concepts-container">
-                {conceptResult.concepts.map((concept, index) => (
+                {safeConcepts.map((concept, index) => (
                   <Badge key={index} variant="outline" className="text-xs">
                     {concept}
                   </Badge>
@@ -282,7 +558,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
             </CardHeader>
             <CardContent>
               <div className="space-y-2" data-testid="recommendations-container">
-                {conceptResult.recommendations.map((rec, index) => (
+                {safeRecommendations.map((rec, index) => (
                   <div key={index} className="text-xs text-muted-foreground p-2 bg-accent/50 rounded">
                     • {rec}
                   </div>

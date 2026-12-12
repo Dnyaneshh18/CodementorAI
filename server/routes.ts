@@ -11,6 +11,7 @@ import { publishBattleUpdate, subscribeBattleSocket } from "./realtime";
 import { getCachedAnalysis, setCachedAnalysis, runSingleFlightAnalysis } from "./ai-cache";
 import { consumeDailyAiQuota, getDailyAiQuotaStatus, refundDailyAiQuota } from "./ai-quota";
 import { getAiQueueStats } from "./ai-queue";
+import { checkSyntaxLocally, analyzeLocally } from "./local-analyzer";
 import { WebSocketServer } from "ws";
 import { parse } from "url";
 import { spawn } from "child_process";
@@ -61,6 +62,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return { data: cached };
     }
 
+    // Local syntax/compile & static heuristic pre-check (0 LLM tokens)
+    const syntaxErr = type === "all" || type === "debug" ? await checkSyntaxLocally(code, language) : null;
+    const localStatic = analyzeLocally(code, language, syntaxErr);
+
+    if ((type === "complexity" || type === "concepts") && localStatic.canServeDirectly) {
+      res.setHeader("X-AI-Cache", "LOCAL");
+      const localPayload = type === "complexity"
+        ? { complexity: localStatic.complexity }
+        : { concepts: localStatic.concepts };
+      return { data: localPayload };
+    }
+
     const quota = await consumeDailyAiQuota(req.user!.id);
     res.setHeader("X-AI-Quota-Limit", String(quota.limit));
     res.setHeader("X-AI-Quota-Remaining", String(quota.remaining));
@@ -73,6 +86,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     let fresh: any;
     try {
+      const effectiveError = errorText || syntaxErr || undefined;
       fresh = await runSingleFlightAnalysis(
         code,
         language,
@@ -87,7 +101,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               concepts: combined.concepts,
             };
           } else if (type === "debug") {
-            payload = { debug: await debugCode(code, language, errorText) };
+            payload = { debug: await debugCode(code, language, effectiveError) };
           } else if (type === "complexity") {
             payload = { complexity: await analyzeComplexity(code, language) };
           } else {
@@ -98,8 +112,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         },
         errorText
       );
-    } catch (err) {
+    } catch (err: any) {
       await refundDailyAiQuota(req.user!.id);
+      // Graceful 0-token fallback if local syntax check caught an error or upstream is rate-limited
+      if (syntaxErr || err?.status === 429 || /rate limit|not configured/i.test(String(err?.message || ""))) {
+        res.setHeader("X-AI-Cache", "LOCAL-FALLBACK");
+        if (type === "all") return { data: { debug: localStatic.debug, complexity: localStatic.complexity, concepts: localStatic.concepts } };
+        if (type === "debug") return { data: { debug: localStatic.debug } };
+        if (type === "complexity") return { data: { complexity: localStatic.complexity } };
+        return { data: { concepts: localStatic.concepts } };
+      }
       throw err;
     }
 
