@@ -260,10 +260,12 @@ ${code}
 
 Respond strictly with JSON using this exact shape:
 {
-  "correctedCode": "the fixed version of the code",
-  "explanation": "detailed explanation of what was wrong and how it was fixed",
-  "suggestions": ["suggestion1", "suggestion2", "suggestion3"]
-}`;
+  "correctedCode": "the complete fixed source code only if you make a substantive correction; otherwise an empty string",
+  "explanation": "concise, code-specific explanation of bugs or improvements",
+  "suggestions": ["one or two concise, actionable suggestions"]
+}
+
+Important: Do not copy the original source into correctedCode when it is already correct. An empty correctedCode means no rewrite is needed; the application will retain the submitted source.`;
 
   const response = await generateJsonResponse<DebugResponse>(prompt, undefined, 1200);
 
@@ -343,9 +345,9 @@ ${code}
 Respond strictly with JSON using this exact shape:
 {
   "debug": {
-    "correctedCode": "fixed version of the code, or original if already correct",
+    "correctedCode": "complete corrected source only if a substantive fix is needed; otherwise an empty string",
     "explanation": "concise explanation of bugs or improvements",
-    "suggestions": ["suggestion 1", "suggestion 2"]
+    "suggestions": ["one or two concise suggestions"]
   },
   "complexity": {
     "timeComplexity": "Big-O notation for time complexity (e.g. O(n))",
@@ -356,7 +358,9 @@ Respond strictly with JSON using this exact shape:
     "concepts": ["concept1", "concept2"],
     "recommendations": ["practice problem 1", "practice problem 2"]
   }
-}`;
+}
+
+Do not echo the submitted code when it is already correct. Use an empty string for debug.correctedCode unless you make a substantive correction; if you do, return the complete corrected source. Keep all other text fields concise.`;
 
   const response = await generateJsonResponse<ComprehensiveAnalysisResponse>(
     prompt,
