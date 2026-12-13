@@ -61,6 +61,13 @@ function parseJsonPayload<T>(text: string): T {
   }
 }
 
+function summarizeProviderError(error: any): string {
+  const raw = String(error?.message || error || "Unknown provider error");
+  const payloadStart = raw.indexOf('"failed_generation"');
+  const concise = payloadStart >= 0 ? `${raw.slice(0, payloadStart)}"failed_generation": [omitted]` : raw;
+  return concise.length > 500 ? `${concise.slice(0, 500)}…` : concise;
+}
+
 async function callWithBackoff<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
@@ -162,23 +169,44 @@ async function generateJsonResponse<T>(
     if (groq) {
       try {
         return await callWithBackoff(async () => {
-          const chatCompletion = await groq.client.chat.completions.create({
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: prompt },
-            ],
-            model: groq.model,
-            temperature,
-            max_tokens: maxTokens,
-            response_format: { type: "json_object" },
-          });
-
-          const text = chatCompletion.choices[0]?.message?.content || "{}";
-          return parseJsonPayload<T>(text);
+          const messages = [
+            { role: "system" as const, content: systemPrompt },
+            { role: "user" as const, content: prompt },
+          ];
+          try {
+            const chatCompletion = await groq.client.chat.completions.create({
+              messages,
+              model: groq.model,
+              temperature,
+              max_tokens: maxTokens,
+              response_format: { type: "json_object" },
+            });
+            const text = chatCompletion.choices[0]?.message?.content || "{}";
+            return parseJsonPayload<T>(text);
+          } catch (err: any) {
+            // Some Groq-hosted models occasionally fail constrained JSON generation,
+            // especially when the response must reproduce a large source-code block.
+            // Retry once without provider-side JSON enforcement, then parse strictly
+            // before accepting the result or moving to another provider.
+            const message = String(err?.message || "");
+            if (!/json_validate_failed|Failed to generate JSON/i.test(message)) throw err;
+            console.warn("[AI] Groq constrained JSON generation failed; retrying once with prompt-only JSON guidance.");
+            const retry = await groq.client.chat.completions.create({
+              messages: [
+                { role: "system", content: `${systemPrompt} Return a single valid JSON object only; do not use Markdown fences.` },
+                { role: "user", content: prompt },
+              ],
+              model: groq.model,
+              temperature,
+              max_tokens: maxTokens,
+            });
+            return parseJsonPayload<T>(retry.choices[0]?.message?.content || "{}");
+          }
         });
       } catch (err: any) {
-        errors.push(`Groq: ${err?.message || err}`);
-        console.warn("[AI] Primary Groq failed, trying fallback providers:", err?.message || err);
+        const summary = summarizeProviderError(err);
+        errors.push(`Groq: ${summary}`);
+        console.warn("[AI] Primary Groq failed, trying fallback providers:", summary);
       }
     } else {
       errors.push("Groq API key is not configured");
