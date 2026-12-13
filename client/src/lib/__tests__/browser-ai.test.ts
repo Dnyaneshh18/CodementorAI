@@ -402,6 +402,9 @@ describe("2. Schema & prompt contracts", () => {
     assert.ok(p1024All.maxTokens < p2048All.maxTokens);
     assert.equal(p1024All.maxTokens, 500);
     assert.equal(p2048All.maxTokens, 1100);
+    assert.match(p1024All.userPrompt, /keep every explanation short/i);
+    assert.match(p1024All.userPrompt, /empty string when the submitted code is already correct/i);
+    assert.match(p1024All.userPrompt, /one concise, relevant exercise/i);
     assert.match(p1024All.userPrompt, /shortened to fit/i);
   });
 });
@@ -564,6 +567,33 @@ describe("3. Validation & placeholder rejection", () => {
       assert.equal(fallbackRes.data.correctedCode, sampleCode);
       assert.deepEqual(fallbackRes.data.suggestions, []);
     }
+  });
+
+  it("lets concise comprehensive analysis reuse the original code when no fix is needed", () => {
+    const result = normalizeAndValidateResult(
+      "all",
+      {
+        debug: {
+          correctedCode: "",
+          explanation: "The function correctly sums the array in one pass.",
+          suggestions: ["Handle a null input if callers can pass one."],
+        },
+        complexity: {
+          timeComplexity: "O(n)",
+          spaceComplexity: "O(1)",
+          analysis: "It visits each element once and uses a constant-size accumulator.",
+        },
+        concepts: {
+          concepts: ["Arrays", "Iteration"],
+          recommendations: ["Try computing a prefix sum."],
+        },
+      },
+      sampleCode,
+      { allowMissingCorrectedCodeFallback: true }
+    );
+
+    assert.equal(result.ok, true);
+    if (result.ok) assert.equal(result.data.debug.correctedCode, sampleCode);
   });
 
   it("maps snake_case keys and normalizes prefixed complexity strings", () => {

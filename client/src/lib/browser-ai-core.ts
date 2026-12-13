@@ -418,14 +418,26 @@ export function buildAnalysisPrompts(
   } else if (analysisType === "concepts") {
     taskInstructions = `Return a JSON object with these required fields:\n${conceptsFieldSpec}`;
   } else {
+    const compactDebugSpec = [
+      '- "correctedCode": full corrected source only when a fix is needed; use an empty string when the submitted code is already correct.',
+      '- "explanation": one concise, code-specific sentence.',
+      '- "suggestions": an array of one or two short, actionable suggestions.',
+    ].join("\n");
+    const compactComplexitySpec = [
+      '- "timeComplexity": exact Big-O time complexity based on the code.',
+      '- "spaceComplexity": exact Big-O space complexity based on the code.',
+      '- "analysis": one concise sentence explaining both estimates.',
+    ].join("\n");
+    const compactConceptsSpec = [
+      '- "concepts": an array of one or two concepts actually used in the code.',
+      '- "recommendations": an array with one concise, relevant exercise.',
+    ].join("\n");
     taskInstructions = [
-      'Return a JSON object with three required sections: "debug", "complexity", and "concepts".',
-      'Section "debug":',
-      debugFieldSpec,
-      'Section "complexity":',
-      complexityFieldSpec,
-      'Section "concepts":',
-      conceptsFieldSpec,
+      'Return one JSON object with exactly three sections: "debug", "complexity", and "concepts".',
+      'Keep every explanation short to make local analysis faster.',
+      'Section "debug":', compactDebugSpec,
+      'Section "complexity":', compactComplexitySpec,
+      'Section "concepts":', compactConceptsSpec,
     ].join("\n");
   }
 
