@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,10 +97,11 @@ async function prepareProgram(code: string, language: Language, docker: boolean,
       const filename = `main.${language}`;
       const binary = !docker && process.platform === "win32" ? "program.exe" : "program";
       const run = [`./${binary}`];
-      // With piped stdin, libc otherwise buffers prompts until after scanf returns.
-      if (language === "c" && interactive && (docker || existsSync("/usr/bin/stdbuf"))) run.unshift("stdbuf", "-o0");
+      const source = language === "c"
+        ? `#include <stdio.h>\n__attribute__((constructor)) static void codementor_unbuffer_stdout(void) { setvbuf(stdout, NULL, _IONBF, 0); }\n#line 1\n${code}`
+        : code;
       return {
-        source: code, filename, image: "gcc:13",
+        source, filename, image: "gcc:13",
         compile: [language === "cpp" ? "g++" : "gcc", ...nativeCompileFlags(language), "-O2", filename, "-o", binary, "-lm"], run,
       };
     }

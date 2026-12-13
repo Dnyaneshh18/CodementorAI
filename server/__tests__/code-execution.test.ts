@@ -15,7 +15,7 @@ const programs = [
   { language: "javascript", code: 'console.log("ready");process.stdin.once("data", buf => {console.log(+buf * 2);process.stdin.destroy()});' },
   { language: "typescript", code: 'const factor: number = 2; console.log("ready");process.stdin.once("data", buf => {console.log(+buf * factor);process.stdin.destroy()});' },
   { language: "python", tool: process.platform === "win32" ? "python" : "python3", code: 'print(int(input("ready")) * 2)' },
-  { language: "c", tool: "gcc", code: '#include <stdio.h>\nint main(){ int n; puts("ready"); fflush(stdout); if(scanf("%d",&n)==1) printf("%d", n*2); }' },
+  { language: "c", tool: "gcc", code: '#include <stdio.h>\nint main(){ int n; printf("ready"); if(scanf("%d",&n)==1) printf("%d", n*2); }' },
   { language: "cpp", tool: "g++", code: '#include <iostream>\nint main(){int n; std::cout<<"ready"; std::cin>>n; std::cout<<n*2;}' },
   { language: "java", tool: "javac", code: 'public class DoubleIt { public static void main(String[] args) { System.out.println("ready"); System.out.println(2 * new java.util.Scanner(System.in).nextInt()); } }' },
 ];
