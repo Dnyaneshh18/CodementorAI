@@ -6,7 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Progress } from "@/components/ui/progress";
-import { Loader2, BarChart3, Lightbulb, Tags, AlertTriangle, Bot, Cpu, Copy, Check } from "lucide-react";
+import { Loader2, BarChart3, Lightbulb, Tags, AlertTriangle, Bot, Cpu, Copy, Check, Eye } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   isWebGpuSupported,
   isWebGpuAdapterReady,
@@ -62,6 +63,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
   const [webGpuAdapterReady, setWebGpuAdapterReady] = useState<boolean>(isWebGpuSupported());
   const [browserAiStatus, setBrowserAiStatus] = useState<BrowserAiStatus>(() => getBrowserAiStatus());
   const [copiedCorrectedCode, setCopiedCorrectedCode] = useState(false);
+  const [isCorrectedCodeOpen, setIsCorrectedCodeOpen] = useState(false);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshBrowserAiStatus = () => {
@@ -506,32 +508,68 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="text-xs font-medium text-foreground">Corrected Code:</h4>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                    onClick={() => handleCopyCorrectedCode(safeDebugCorrectedCode)}
-                  >
-                    {copiedCorrectedCode ? (
-                      <>
-                        <Check className="w-3 h-3 mr-1 text-emerald-400" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3 mr-1" />
-                        <span>Copy</span>
-                      </>
-                    )}
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                      onClick={() => setIsCorrectedCodeOpen(true)}
+                      aria-label="View complete corrected code"
+                      data-testid="button-view-corrected-code"
+                    >
+                      <Eye className="mr-1 h-3 w-3" />
+                      <span>View</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                      onClick={() => handleCopyCorrectedCode(safeDebugCorrectedCode)}
+                    >
+                      {copiedCorrectedCode ? (
+                        <>
+                          <Check className="mr-1 h-3 w-3 text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="mr-1 h-3 w-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </Button>
+                  </div>
                 </div>
                 <pre
-                  className="max-h-60 overflow-auto rounded-md border border-border/60 bg-background/80 p-2.5 text-[11px] font-mono text-foreground whitespace-pre"
+                  className="max-h-60 overflow-auto whitespace-pre rounded-md border border-border/60 bg-background/80 p-2.5 font-mono text-[11px] text-foreground"
                   data-testid="text-debug-corrected-code"
                 >
                   <code>{safeDebugCorrectedCode}</code>
                 </pre>
+                <Dialog open={isCorrectedCodeOpen} onOpenChange={setIsCorrectedCodeOpen}>
+                  <DialogContent className="flex max-h-[85vh] max-w-5xl flex-col gap-4">
+                    <DialogHeader className="pr-8">
+                      <DialogTitle>Corrected Code</DialogTitle>
+                      <DialogDescription>
+                        Complete corrected source in {language}. Use the close button or press Escape to exit.
+                      </DialogDescription>
+                    </DialogHeader>
+                    <pre
+                      className="min-h-0 flex-1 overflow-auto rounded-md border border-border/60 bg-background/80 p-4 font-mono text-xs leading-relaxed text-foreground"
+                      data-testid="dialog-corrected-code"
+                    >
+                      <code>{safeDebugCorrectedCode}</code>
+                    </pre>
+                    <div className="flex justify-end">
+                      <Button type="button" variant="outline" onClick={() => handleCopyCorrectedCode(safeDebugCorrectedCode)}>
+                        {copiedCorrectedCode ? <Check className="mr-2 h-4 w-4" /> : <Copy className="mr-2 h-4 w-4" />}
+                        {copiedCorrectedCode ? "Copied" : "Copy code"}
+                      </Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
               </div>
             )}
             {safeDebugSuggestions.length > 0 && (
