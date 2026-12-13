@@ -11,6 +11,7 @@ import {
   isWebGpuSupported,
   isWebGpuAdapterReady,
   getBrowserAiStatus,
+  initBrowserAi,
   runBrowserAiAnalysis,
   type BrowserAiAnalysisType,
   type BrowserAiStatus,
@@ -56,6 +57,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
   const [conceptResult, setConceptResult] = useState<ConceptResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [useBrowserAi, setUseBrowserAi] = useState(false);
+  const [isBrowserPreparing, setIsBrowserPreparing] = useState(false);
   const [browserProgress, setBrowserProgress] = useState<{ progress: number; text: string } | null>(null);
   const [webGpuAdapterReady, setWebGpuAdapterReady] = useState<boolean>(isWebGpuSupported());
   const [browserAiStatus, setBrowserAiStatus] = useState<BrowserAiStatus>(() => getBrowserAiStatus());
@@ -200,22 +202,22 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
     comprehensiveAnalysisMutation.isPending;
 
   const handleDebug = () => {
-    if (!code.trim() || (useBrowserAi ? isAnyPending : debugMutation.isPending)) return;
+    if (!code.trim() || isBrowserPreparing || (useBrowserAi ? isAnyPending : debugMutation.isPending)) return;
     debugMutation.mutate();
   };
 
   const handleAnalyzeComplexity = () => {
-    if (!code.trim() || (useBrowserAi ? isAnyPending : complexityMutation.isPending)) return;
+    if (!code.trim() || isBrowserPreparing || (useBrowserAi ? isAnyPending : complexityMutation.isPending)) return;
     complexityMutation.mutate();
   };
 
   const handleGetRecommendations = () => {
-    if (!code.trim() || (useBrowserAi ? isAnyPending : recommendationsMutation.isPending)) return;
+    if (!code.trim() || isBrowserPreparing || (useBrowserAi ? isAnyPending : recommendationsMutation.isPending)) return;
     recommendationsMutation.mutate();
   };
 
   const handleComprehensiveAnalysis = () => {
-    if (!code.trim() || (useBrowserAi ? isAnyPending : comprehensiveAnalysisMutation.isPending)) return;
+    if (!code.trim() || isBrowserPreparing || (useBrowserAi ? isAnyPending : comprehensiveAnalysisMutation.isPending)) return;
     comprehensiveAnalysisMutation.mutate();
   };
 
@@ -283,9 +285,9 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
           </div>
           <Switch
             checked={useBrowserAi}
-            disabled={!isWebGpuSupported() || isAnyPending}
+            disabled={!isWebGpuSupported() || isAnyPending || isBrowserPreparing}
             onCheckedChange={async (checked) => {
-              if (isAnyPending) return;
+              if (isAnyPending || isBrowserPreparing) return;
               setErrorMessage(null);
               if (!checked) {
                 setUseBrowserAi(false);
@@ -303,6 +305,25 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
                 return;
               }
               setUseBrowserAi(true);
+              if (!getBrowserAiStatus().loaded) {
+                setIsBrowserPreparing(true);
+                setBrowserProgress({ progress: 0, text: "Preparing the local AI model…" });
+                void initBrowserAi((report) => {
+                  setBrowserProgress(report);
+                  refreshBrowserAiStatus();
+                })
+                  .then(() => {
+                    setBrowserProgress(null);
+                    refreshBrowserAiStatus();
+                  })
+                  .catch((error: unknown) => {
+                    setUseBrowserAi(false);
+                    setErrorMessage(error instanceof Error ? error.message : "Could not load Browser AI.");
+                    setBrowserProgress(null);
+                    refreshBrowserAiStatus();
+                  })
+                  .finally(() => setIsBrowserPreparing(false));
+              }
             }}
             data-testid="switch-browser-ai"
           />
@@ -331,7 +352,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
       <div className="space-y-3">
         <Button
           onClick={handleDebug}
-          disabled={(useBrowserAi ? isAnyPending : debugMutation.isPending) || !code.trim()}
+          disabled={isBrowserPreparing || (useBrowserAi ? isAnyPending : debugMutation.isPending) || !code.trim()}
           className="w-full flex items-center space-x-2 interactive-button ripple animate-glow"
           data-testid="button-debug"
         >
@@ -345,7 +366,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
 
         <Button
           onClick={handleAnalyzeComplexity}
-          disabled={(useBrowserAi ? isAnyPending : complexityMutation.isPending) || !code.trim()}
+          disabled={isBrowserPreparing || (useBrowserAi ? isAnyPending : complexityMutation.isPending) || !code.trim()}
           className="w-full flex items-center space-x-2 interactive-button ripple"
           variant="outline"
           data-testid="button-complexity"
@@ -360,7 +381,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
 
         <Button
           onClick={handleGetRecommendations}
-          disabled={(useBrowserAi ? isAnyPending : recommendationsMutation.isPending) || !code.trim()}
+          disabled={isBrowserPreparing || (useBrowserAi ? isAnyPending : recommendationsMutation.isPending) || !code.trim()}
           className="w-full flex items-center space-x-2 interactive-button ripple"
           variant="outline"
           data-testid="button-recommendations"
@@ -375,7 +396,7 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
 
         <Button
           onClick={handleComprehensiveAnalysis}
-          disabled={(useBrowserAi ? isAnyPending : comprehensiveAnalysisMutation.isPending) || !code.trim()}
+          disabled={isBrowserPreparing || (useBrowserAi ? isAnyPending : comprehensiveAnalysisMutation.isPending) || !code.trim()}
           className="w-full flex items-center space-x-2 interactive-button ripple bg-gradient-to-r from-primary to-chart-2 hover:from-primary/80 hover:to-chart-2/80"
           data-testid="button-comprehensive-analysis"
         >
