@@ -709,7 +709,7 @@ export async function runBrowserAiAnalysis(
         code,
         language,
         "all",
-        { allowMissingCorrectedCodeFallback: false },
+        { allowMissingCorrectedCodeFallback: true },
         onProgress
       );
     } catch (allErr) {
