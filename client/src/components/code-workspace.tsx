@@ -1,19 +1,20 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { apiRequest } from "@/lib/queryClient";
-import { MonacoEditor } from "@/components/monaco-editor";
 import { AIAnalysisPanel } from "@/components/ai-analysis-panel";
-import { ExecutionHistory } from "@/components/execution-history";
-import { ProgressDashboard } from "@/components/progress-dashboard";
-import { BattleDashboard } from "@/components/battle-dashboard";
 import { InteractiveTerminal, type TerminalControls } from "@/components/interactive-terminal";
-import { SettingsPanel } from "@/components/settings-panel";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { RunResult } from "@/lib/terminal-session";
 import { Bot, X, Play, Download, RefreshCw, PanelRightOpen, PanelRightClose, ChevronDown, ChevronUp, Menu } from "lucide-react";
 import type { ViewType } from "@/pages/home-page";
+
+const MonacoEditor = lazy(() => import("@/components/monaco-editor").then((module) => ({ default: module.MonacoEditor })));
+const ExecutionHistory = lazy(() => import("@/components/execution-history").then((module) => ({ default: module.ExecutionHistory })));
+const ProgressDashboard = lazy(() => import("@/components/progress-dashboard").then((module) => ({ default: module.ProgressDashboard })));
+const BattleDashboard = lazy(() => import("@/components/battle-dashboard").then((module) => ({ default: module.BattleDashboard })));
+const SettingsPanel = lazy(() => import("@/components/settings-panel").then((module) => ({ default: module.SettingsPanel })));
 
 interface CodeWorkspaceProps {
   activeView: ViewType;
@@ -123,15 +124,17 @@ export function CodeWorkspace({
     return (
       <div className="min-w-0 flex-1 overflow-auto bg-background p-3 sm:p-6">
         <div className="h-full max-w-5xl mx-auto">
-          <ExecutionHistory
-            onReplay={(replayCode, replayLanguage, replayStdin) => {
-              setCode(replayCode);
-              setLanguage(replayLanguage);
-              setSavedInput(replayStdin || "");
-              setExecutionResult(null);
-              onNavigate('editor');
-            }}
-          />
+          <Suspense fallback={<div className="p-6 text-sm text-muted-foreground" role="status">Loading history…</div>}>
+            <ExecutionHistory
+              onReplay={(replayCode, replayLanguage, replayStdin) => {
+                setCode(replayCode);
+                setLanguage(replayLanguage);
+                setSavedInput(replayStdin || "");
+                setExecutionResult(null);
+                onNavigate('editor');
+              }}
+            />
+          </Suspense>
         </div>
       </div>
     );
@@ -141,20 +144,28 @@ export function CodeWorkspace({
     return (
       <div className="min-w-0 flex-1 overflow-auto bg-background p-3 sm:p-6">
         <div className="max-w-5xl mx-auto">
-          <ProgressDashboard />
+          <Suspense fallback={<div className="p-6 text-sm text-muted-foreground" role="status">Loading progress…</div>}>
+            <ProgressDashboard />
+          </Suspense>
         </div>
       </div>
     );
   }
 
   if (activeView === 'battle') {
-    return <BattleDashboard onArenaStateChange={onSidebarVisibilityChange} />;
+    return (
+      <Suspense fallback={<div className="flex-1 p-6 text-sm text-muted-foreground" role="status">Loading Battle Mode…</div>}>
+        <BattleDashboard onArenaStateChange={onSidebarVisibilityChange} />
+      </Suspense>
+    );
   }
 
   if (activeView === 'settings') {
     return (
       <div className="min-w-0 flex-1 overflow-auto bg-background p-3 sm:p-6">
-        <SettingsPanel />
+        <Suspense fallback={<div className="p-6 text-sm text-muted-foreground" role="status">Loading settings…</div>}>
+          <SettingsPanel />
+        </Suspense>
       </div>
     );
   }
@@ -234,18 +245,20 @@ export function CodeWorkspace({
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {/* Editor - Upper Half */}
           <div className="flex-1 min-h-0 relative">
-            <MonacoEditor
-              code={code}
-              language={language}
-              onChange={setCode}
-              options={{
-                minimap: { enabled: !isCompact },
-                scrollBeyondLastLine: false,
-                fontSize: 14,
-                wordWrap: 'on',
-                automaticLayout: true
-              }}
-            />
+            <Suspense fallback={<div className="h-full w-full animate-pulse rounded-md bg-card" role="status" aria-label="Loading code editor" />}>
+              <MonacoEditor
+                code={code}
+                language={language}
+                onChange={setCode}
+                options={{
+                  minimap: { enabled: !isCompact },
+                  scrollBeyondLastLine: false,
+                  fontSize: 14,
+                  wordWrap: 'on',
+                  automaticLayout: true
+                }}
+              />
+            </Suspense>
           </div>
 
           {/* Console - Lower Half */}
