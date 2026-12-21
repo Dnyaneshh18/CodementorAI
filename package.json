@@ -11,6 +11,8 @@
     "db:push": "drizzle-kit push",
     "seed:problems": "tsx scripts/seed-problems.ts",
     "seed:templates": "tsx scripts/seed-template-cache.ts",
+    "seed:features": "tsx scripts/seed-features.ts",
+    "import:bug-hunts": "tsx scripts/import-bug-hunts.ts",
     "import:pdf": "tsx scripts/import-pdf-problems.ts",
     "worker": "cross-env NODE_ENV=production tsx server/worker.ts",
     "test": "node --import tsx --test client/src/lib/__tests__/*.test.ts server/__tests__/*.test.ts",

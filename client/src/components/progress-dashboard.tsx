@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { StreakBadges, StreakHeatmap } from "@/components/streak-heatmap";
 import { 
   Code, 
   Bug, 
@@ -74,6 +75,8 @@ export function ProgressDashboard() {
         </div>
       </div>
 
+      <StreakBadges />
+
       {/* Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-6">
         <Card className="floating-card animate-scale-in bg-card/40 backdrop-blur-xl border border-border/50 shadow-xl overflow-hidden group" style={{ animationDelay: '0.1s' }}>
@@ -133,6 +136,9 @@ export function ProgressDashboard() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Phase 1: Streak + Earned Freezes + 365-day Activity Heatmap */}
+      <StreakHeatmap />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column: Progress & Languages */}

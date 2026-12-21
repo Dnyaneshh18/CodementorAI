@@ -275,12 +275,22 @@ export class DatabaseStorage implements IStorage {
     }));
   }
 
+  // Filter out SQL/shell/concurrency problems and rows without structured test cases or examples
+  private readonly battleReadyCondition = sql`(
+    lower(${problemBank.topic}) NOT LIKE '%database%'
+    AND lower(${problemBank.topic}) NOT LIKE '%shell%'
+    AND lower(${problemBank.topic}) NOT LIKE '%concurrency%'
+    AND json_typeof(${problemBank.testCases}->'cases') = 'array'
+    AND json_array_length(${problemBank.testCases}->'cases') > 0
+    AND ${problemBank.problem} NOT ILIKE '%result format is in the following example%'
+  )`;
+
   // Problem Bank Caching (Exact title match first, then all-token / topic match)
   async findCachedProblem(normalizedPrompt: string): Promise<ProblemBankEntry | undefined> {
     if (!normalizedPrompt) return undefined;
 
     const redis = getRedisClient();
-    const cacheKey = `pbank:v2:${normalizedPrompt}`;
+    const cacheKey = `pbank:v3:${normalizedPrompt}`;
     if (redis && redis.status === "ready") {
       try {
         const cached = await redis.get(cacheKey);
@@ -292,7 +302,7 @@ export class DatabaseStorage implements IStorage {
     const [exact] = await readDb
       .select()
       .from(problemBank)
-      .where(eq(problemBank.normalizedPrompt, normalizedPrompt))
+      .where(and(eq(problemBank.normalizedPrompt, normalizedPrompt), this.battleReadyCondition))
       .limit(1);
 
     if (exact) {
@@ -309,7 +319,7 @@ export class DatabaseStorage implements IStorage {
       const [closestTitle] = await readDb
         .select()
         .from(problemBank)
-        .where(and(...tokenConditions))
+        .where(and(...tokenConditions, this.battleReadyCondition))
         .orderBy(sql`length(${problemBank.normalizedPrompt}) asc`, problemBank.usageCount)
         .limit(1);
 
@@ -326,7 +336,7 @@ export class DatabaseStorage implements IStorage {
       const [byTopic] = await readDb
         .select()
         .from(problemBank)
-        .where(ilike(problemBank.topic, `%${normalizedPrompt}%`))
+        .where(and(ilike(problemBank.topic, `%${normalizedPrompt}%`), this.battleReadyCondition))
         .orderBy(problemBank.usageCount)
         .limit(1);
 
@@ -344,6 +354,7 @@ export class DatabaseStorage implements IStorage {
       return await readDb
         .select()
         .from(problemBank)
+        .where(this.battleReadyCondition)
         .orderBy(desc(problemBank.usageCount))
         .limit(limit);
     }
@@ -354,7 +365,7 @@ export class DatabaseStorage implements IStorage {
     return await readDb
       .select()
       .from(problemBank)
-      .where(and(...conditions))
+      .where(and(...conditions, this.battleReadyCondition))
       .orderBy(
         sql`CASE WHEN ${problemBank.normalizedPrompt} = ${clean} THEN 0 ELSE 1 END`,
         sql`length(${problemBank.normalizedPrompt}) asc`

@@ -1,12 +1,17 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/contexts/theme-context";
+import { CreateRoomModal } from "@/components/create-room-modal";
 import {
   Code,
   Bug,
   TrendingUp,
   Settings,
   Swords,
+  BookOpen,
+  Terminal,
+  Users,
 } from "lucide-react";
 
 import type { ViewType } from "@/pages/home-page";
@@ -18,6 +23,7 @@ interface SidebarProps {
 
 export function Sidebar({ activeView, onNavigate }: SidebarProps) {
   const { setTheme } = useTheme();
+  const [roomModalOpen, setRoomModalOpen] = useState(false);
 
   // Set default theme to dark if not set
   useEffect(() => {
@@ -86,7 +92,53 @@ export function Sidebar({ activeView, onNavigate }: SidebarProps) {
           <Swords className="w-4 h-4 text-red-500" />
           <span className="text-sm font-medium">Battle Mode</span>
         </Button>
+
+        <div className="pt-3 mt-2 border-t border-border/60 space-y-1.5">
+          <p className="px-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Challenges
+          </p>
+          <Link href="/bug-hunt">
+            <Button
+              variant="ghost"
+              className="w-full justify-start space-x-3 hover:bg-accent"
+              data-testid="nav-bug-hunt"
+            >
+              <Bug className="w-4 h-4 text-amber-400" />
+              <span className="text-sm font-medium">Daily Bug Hunt</span>
+            </Button>
+          </Link>
+          <Link href="/mistake-vault">
+            <Button
+              variant="ghost"
+              className="w-full justify-start space-x-3 hover:bg-accent"
+              data-testid="nav-mistake-vault"
+            >
+              <BookOpen className="w-4 h-4 text-purple-400" />
+              <span className="text-sm font-medium">Mistake Vault</span>
+            </Button>
+          </Link>
+          <Link href="/io-challenges">
+            <Button
+              variant="ghost"
+              className="w-full justify-start space-x-3 hover:bg-accent"
+              data-testid="nav-io-challenges"
+            >
+              <Terminal className="w-4 h-4 text-emerald-400" />
+              <span className="text-sm font-medium">IO Challenges</span>
+            </Button>
+          </Link>
+          <Button
+            variant="ghost"
+            className="w-full justify-start space-x-3 hover:bg-accent"
+            onClick={() => setRoomModalOpen(true)}
+            data-testid="nav-create-room"
+          >
+            <Users className="w-4 h-4 text-indigo-400" />
+            <span className="text-sm font-medium">Private Mini-Room</span>
+          </Button>
+        </div>
       </nav>
+      <CreateRoomModal open={roomModalOpen} onOpenChange={setRoomModalOpen} />
 
       {/* Settings */}
       <div className="p-4 border-t border-border">

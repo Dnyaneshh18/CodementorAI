@@ -2,6 +2,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useTheme } from "@/contexts/theme-context";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { StreakBadges, StreakHeatmap } from "@/components/streak-heatmap";
 import { LogOut, Moon, Settings, Sun, User } from "lucide-react";
 
 export function SettingsPanel() {
@@ -75,6 +76,9 @@ export function SettingsPanel() {
               <p className="text-xs text-muted-foreground mt-0.5">
                 Level {user?.level} • {user?.xp} XP
               </p>
+              <div className="mt-2">
+                <StreakBadges />
+              </div>
             </div>
           </div>
 
@@ -91,6 +95,8 @@ export function SettingsPanel() {
           </Button>
         </CardContent>
       </Card>
+
+      <StreakHeatmap title="Your Contribution Activity" />
     </div>
   );
 }

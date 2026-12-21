@@ -827,3 +827,82 @@ Respond strictly with JSON:
     0.2
   );
 }
+
+export interface RoastCodeResponse {
+  roast: string;
+  burns: string[];
+  score: number;
+}
+
+export interface OptimizeCodeResponse {
+  currentTime: string;
+  currentSpace: string;
+  optimalTime: string;
+  optimalSpace: string;
+  bottleneck: string;
+  challengePrompt: string;
+}
+
+export async function roastCode(code: string, language: string): Promise<RoastCodeResponse> {
+  const prompt = `Roast this ${language} code concisely, wittily, and honestly. Critique variable naming, redundancy, readability, and missing edge cases—be funny like a senior engineer doing a blunt code review, never mean.
+
+Code:
+\`\`\`${language}
+${code}
+\`\`\`
+
+Respond strictly with valid JSON:
+{
+  "roast": "2-3 sentence witty overall roast",
+  "burns": ["specific pointed critique 1", "specific pointed critique 2", "specific pointed critique 3"],
+  "score": 7
+}`;
+
+  const raw = await generateJsonResponse<Partial<RoastCodeResponse>>(
+    prompt,
+    "You are a witty senior engineer giving honest, constructive code roasts. Respond ONLY with valid JSON.",
+    700,
+    0.6
+  );
+
+  return {
+    roast: typeof raw.roast === "string" && raw.roast.trim() ? raw.roast.trim() : "It compiles, so you've already beaten half of production.",
+    burns: Array.isArray(raw.burns) ? raw.burns.filter((b): b is string => typeof b === "string" && b.trim().length > 0).slice(0, 5) : [],
+    score: typeof raw.score === "number" && Number.isFinite(raw.score) ? Math.min(10, Math.max(1, Math.round(raw.score))) : 6,
+  };
+}
+
+export async function optimizeCode(code: string, language: string): Promise<OptimizeCodeResponse> {
+  const prompt = `Analyze the time and space complexity of this ${language} code and explain how to beat it with a more optimal approach.
+
+Code:
+\`\`\`${language}
+${code}
+\`\`\`
+
+Respond strictly with valid JSON matching these exact keys:
+{
+  "currentTime": "O(...)",
+  "currentSpace": "O(...)",
+  "optimalTime": "O(...)",
+  "optimalSpace": "O(...)",
+  "bottleneck": "exact reason the current solution is slower or heavier",
+  "challengePrompt": "a short concrete challenge telling the developer how to optimize it without giving away the full code"
+}`;
+
+  const raw = await generateJsonResponse<Partial<OptimizeCodeResponse>>(
+    prompt,
+    "You are an algorithms coach. Respond ONLY with strict valid JSON using the exact requested keys.",
+    700,
+    0.2
+  );
+
+  return {
+    currentTime: typeof raw.currentTime === "string" && raw.currentTime.trim() ? raw.currentTime.trim() : "O(n)",
+    currentSpace: typeof raw.currentSpace === "string" && raw.currentSpace.trim() ? raw.currentSpace.trim() : "O(1)",
+    optimalTime: typeof raw.optimalTime === "string" && raw.optimalTime.trim() ? raw.optimalTime.trim() : "O(n)",
+    optimalSpace: typeof raw.optimalSpace === "string" && raw.optimalSpace.trim() ? raw.optimalSpace.trim() : "O(1)",
+    bottleneck: typeof raw.bottleneck === "string" && raw.bottleneck.trim() ? raw.bottleneck.trim() : "Review inner loop operations and redundant allocations.",
+    challengePrompt: typeof raw.challengePrompt === "string" && raw.challengePrompt.trim() ? raw.challengePrompt.trim() : "Try reducing repeated lookups using a Hash Map or two-pointer scan.",
+  };
+}

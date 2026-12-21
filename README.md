@@ -339,3 +339,45 @@ npm start
 ## 📄 License
 
 This project is licensed under the [MIT License](LICENSE).
+
+
+
+
+
+
+
+
+
+
+
+Set-Location C:\CodeMentorAI-main
+
+$pg = Get-Service -Name 'postgresql-x64-18'
+if ($pg.Status -ne 'Running') {
+    Start-Service -Name 'postgresql-x64-18'
+}
+
+npm run dev
+
+
+
+
+
+
+
+git pull --ff-only origin main
+npm run dev
+
+
+
+docker pull python:3.12-alpine
+docker pull node:20-alpine
+docker pull eclipse-temurin:17-jdk-alpine
+
+docker pull gcc:13
+
+
+
+
+npm run worker
+npm run dev

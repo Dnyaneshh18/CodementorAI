@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, json, integer, boolean, real, bigint, date } from "drizzle-orm/pg-core";
+import { pgTable, pgEnum, text, varchar, timestamp, json, jsonb, integer, boolean, real, bigint, date, index, uniqueIndex } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -230,3 +230,159 @@ export type InsertBattleParticipant = z.infer<typeof insertBattleParticipantSche
 export type BattleParticipant = typeof battleParticipants.$inferSelect;
 export type InsertBattleSubmission = Omit<typeof battleSubmissions.$inferInsert, "id" | "submittedAt">;
 export type BattleSubmission = typeof battleSubmissions.$inferSelect;
+
+// ============================================================================
+// Phase 0: Additive feature tables (streaks, bug hunts, mistake vault,
+// ghost replays, IO challenges, and private mini-rooms)
+// ============================================================================
+
+export interface GhostReplayEvent {
+  t: number; // elapsed milliseconds
+  code: string;
+}
+
+export interface IoSampleInteraction {
+  role: "system" | "user" | "output";
+  text: string;
+}
+
+export interface BugHuntVariant {
+  buggyCode: string;
+  solutionHint: string;
+}
+
+export type BugHuntVariantsMap = Record<string, BugHuntVariant>;
+
+export const activityTypeEnum = pgEnum("activity_type", [
+  "bug_hunt",
+  "ghost_battle",
+  "io_challenge",
+  "problem_solved",
+]);
+
+export const bugHunts = pgTable("bug_hunts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  title: text("title").notNull(),
+  language: text("language").notNull(),
+  buggyCode: text("buggy_code").notNull(),
+  expectedOutput: text("expected_output").notNull(),
+  solutionHint: text("solution_hint").notNull(),
+  variantsJson: jsonb("variants_json").$type<BugHuntVariantsMap>().notNull().default({}),
+  activeDate: date("active_date").notNull().unique(),
+  difficulty: varchar("difficulty", { length: 20 }).notNull().default("easy"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const bugHuntAttempts = pgTable("bug_hunt_attempts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  bugHuntId: varchar("bug_hunt_id").notNull().references(() => bugHunts.id, { onDelete: "cascade" }),
+  submittedCode: text("submitted_code").notNull(),
+  passed: boolean("passed").notNull().default(false),
+  timeTakenSec: integer("time_taken_sec").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  index("idx_bug_hunt_attempts_user_hunt").on(t.userId, t.bugHuntId, t.createdAt),
+]);
+
+export const ghostReplays = pgTable("ghost_replays", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  problemId: varchar("problem_id").notNull().references(() => problemBank.id, { onDelete: "cascade" }),
+  language: text("language").notNull(),
+  eventsJson: jsonb("events_json").$type<GhostReplayEvent[]>().notNull().default([]),
+  durationSec: integer("duration_sec").notNull(),
+  passed: boolean("passed").notNull().default(false),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  index("idx_ghost_replays_problem_passed").on(t.problemId, t.passed),
+]);
+
+export const ioChallenges = pgTable("io_challenges", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  title: text("title").notNull().unique(),
+  prompt: text("prompt").notNull(),
+  language: text("language").notNull(),
+  starterCode: text("starter_code").notNull(),
+  sampleInteractionsJson: jsonb("sample_interactions_json").$type<IoSampleInteraction[]>().notNull().default([]),
+  timeLimitSec: integer("time_limit_sec").notNull().default(300),
+});
+
+export const mistakeVault = pgTable("mistake_vault", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  language: text("language").notNull(),
+  brokenLine: text("broken_line").notNull(),
+  rootCause: text("root_cause").notNull(),
+  fixLine: text("fix_line").notNull(),
+  topicTag: text("topic_tag").notNull().default("general"),
+  reviewCount: integer("review_count").notNull().default(0),
+  mastered: boolean("mastered").notNull().default(false),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  index("idx_mistake_vault_user_mastered").on(t.userId, t.mastered, t.createdAt),
+]);
+
+export const userStreaks = pgTable("user_streaks", {
+  userId: varchar("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  currentStreak: integer("current_streak").notNull().default(0),
+  longestStreak: integer("longest_streak").notNull().default(0),
+  freezeCount: integer("freeze_count").notNull().default(0),
+  lastActiveDate: date("last_active_date"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const activityLog = pgTable("activity_log", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  activityType: activityTypeEnum("activity_type").notNull(),
+  date: date("date").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  index("idx_activity_log_user_date").on(t.userId, t.date),
+]);
+
+export const miniRooms = pgTable("mini_rooms", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  code: varchar("code", { length: 6 }).notNull().unique(),
+  hostUserId: varchar("host_user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  problemId: varchar("problem_id").notNull().references(() => problemBank.id, { onDelete: "cascade" }),
+  durationMin: integer("duration_min").notNull().default(30),
+  startsAt: timestamp("starts_at").notNull().defaultNow(),
+  endsAt: timestamp("ends_at").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const miniRoomParticipants = pgTable("mini_room_participants", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  roomId: varchar("room_id").notNull().references(() => miniRooms.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  passed: boolean("passed").notNull().default(false),
+  bestTimeSec: integer("best_time_sec"),
+  submittedAt: timestamp("submitted_at"),
+}, (t) => [
+  uniqueIndex("uq_mini_room_participant").on(t.roomId, t.userId),
+]);
+
+export const insertBugHuntSchema = createInsertSchema(bugHunts).omit({ id: true, createdAt: true });
+export const insertBugHuntAttemptSchema = createInsertSchema(bugHuntAttempts).omit({ id: true, createdAt: true });
+export const insertIoChallengeSchema = createInsertSchema(ioChallenges).omit({ id: true });
+export const insertMistakeVaultSchema = createInsertSchema(mistakeVault).omit({
+  id: true,
+  reviewCount: true,
+  mastered: true,
+  createdAt: true,
+});
+export const insertActivityLogSchema = createInsertSchema(activityLog).omit({ id: true, createdAt: true });
+export const insertMiniRoomSchema = createInsertSchema(miniRooms).omit({ id: true, createdAt: true, startsAt: true });
+
+export type BugHunt = typeof bugHunts.$inferSelect;
+export type BugHuntAttempt = typeof bugHuntAttempts.$inferSelect;
+export type GhostReplay = typeof ghostReplays.$inferSelect;
+export type IoChallenge = typeof ioChallenges.$inferSelect;
+export type MistakeVaultCard = typeof mistakeVault.$inferSelect;
+export type UserStreak = typeof userStreaks.$inferSelect;
+export type ActivityLogEntry = typeof activityLog.$inferSelect;
+export type ActivityType = ActivityLogEntry["activityType"];
+export type MiniRoom = typeof miniRooms.$inferSelect;
+export type MiniRoomParticipant = typeof miniRoomParticipants.$inferSelect;

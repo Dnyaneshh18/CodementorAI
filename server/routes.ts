@@ -6,6 +6,7 @@ import { debugCode, analyzeComplexity, detectConcepts, analyzeAll, normalizeBatt
 import { codeExecutionService } from "./code-execution";
 import { createRateLimiter } from "./rate-limit";
 import { execLimiter, registerExecutionRoutes } from "./execution-routes";
+import { registerFeatureRoutes } from "./feature-routes";
 import { currentStreak, dailyProgress } from "./execution-progress";
 import { publishBattleUpdate, subscribeBattleSocket } from "./realtime";
 import { getCachedAnalysis, setCachedAnalysis, runSingleFlightAnalysis } from "./ai-cache";
@@ -822,6 +823,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
 
   registerExecutionRoutes(app, httpServer, authenticate, requireAuth);
+  registerFeatureRoutes(app, requireAuth, aiLimiter, execLimiter);
 
   const battleWss = new WebSocketServer({ noServer: true });
   battleWss.on("connection", (ws, request) => {

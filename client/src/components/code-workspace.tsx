@@ -1,13 +1,16 @@
 import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useAuth } from "@/hooks/use-auth";
 import { apiRequest } from "@/lib/queryClient";
 import { AIAnalysisPanel } from "@/components/ai-analysis-panel";
 import { InteractiveTerminal, type TerminalControls } from "@/components/interactive-terminal";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { RunResult } from "@/lib/terminal-session";
-import { Bot, X, Play, Download, RefreshCw, PanelRightOpen, PanelRightClose, ChevronDown, ChevronUp, Menu } from "lucide-react";
+import { Bot, X, Play, Download, RefreshCw, PanelRightOpen, PanelRightClose, ChevronDown, ChevronUp, Menu, Flame, Zap, Loader2 } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
 import type { ViewType } from "@/pages/home-page";
 
 const MonacoEditor = lazy(() => import("@/components/monaco-editor").then((module) => ({ default: module.MonacoEditor })));
@@ -24,6 +27,24 @@ interface CodeWorkspaceProps {
   onToggleDesktopSidebar: () => void;
 }
 
+interface PersistedWorkspaceState {
+  code?: string;
+  language?: string;
+  savedInput?: string;
+  executionResult?: RunResult | null;
+}
+
+function readPersistedWorkspace(key: string): PersistedWorkspaceState {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function CodeWorkspace({
   activeView,
   onNavigate,
@@ -31,13 +52,29 @@ export function CodeWorkspace({
   desktopSidebarOpen,
   onToggleDesktopSidebar,
 }: CodeWorkspaceProps) {
-  // State for code editor and execution
-  const [code, setCode] = useState("");
-  const [language, setLanguage] = useState("cpp");
-  const [executionResult, setExecutionResult] = useState<RunResult | null>(null);
+  const { user } = useAuth();
+  const storageKey = `codementor:workspace:v1:${user?.id || "anon"}`;
+
+  // Restore code, language, and last run result when returning from /mistake-vault or other pages
+  const [code, setCode] = useState(() => readPersistedWorkspace(storageKey).code ?? "");
+  const [language, setLanguage] = useState(() => readPersistedWorkspace(storageKey).language ?? "cpp");
+  const [executionResult, setExecutionResult] = useState<RunResult | null>(
+    () => readPersistedWorkspace(storageKey).executionResult ?? null
+  );
   const [isExecuting, setIsExecuting] = useState(false);
   const terminal = useRef<TerminalControls>(null);
-  const [savedInput, setSavedInput] = useState("");
+  const [savedInput, setSavedInput] = useState(() => readPersistedWorkspace(storageKey).savedInput ?? "");
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        storageKey,
+        JSON.stringify({ code, language, savedInput, executionResult })
+      );
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }, [storageKey, code, language, savedInput, executionResult]);
   const queryClient = useQueryClient();
   const isCompact = useIsMobile(1024);
   const [desktopPanel, setDesktopPanel] = useState(true);
@@ -46,6 +83,36 @@ export function CodeWorkspace({
   const [consoleHeight, setConsoleHeight] = useState(300); // Default height in pixels
   const [isResizing, setIsResizing] = useState(false);
   const consoleRef = useRef<HTMLDivElement>(null);
+  const [modeModal, setModeModal] = useState<"roast" | "optimize" | null>(null);
+  const [modeLoading, setModeLoading] = useState(false);
+  const [modeError, setModeError] = useState<string | null>(null);
+  const [roastData, setRoastData] = useState<{ roast: string; burns: string[]; score: number; fallback?: boolean } | null>(null);
+  const [optimizeData, setOptimizeData] = useState<{
+    currentTime: string;
+    currentSpace: string;
+    optimalTime: string;
+    optimalSpace: string;
+    bottleneck: string;
+    challengePrompt: string;
+    fallback?: boolean;
+  } | null>(null);
+
+  const runCodeMode = async (mode: "roast" | "optimize") => {
+    if (!code.trim()) return;
+    setModeModal(mode);
+    setModeLoading(true);
+    setModeError(null);
+    try {
+      const res = await apiRequest("POST", "/api/ai/analyze-code", { code, language, mode });
+      const data = await res.json();
+      if (mode === "roast") setRoastData(data);
+      else setOptimizeData(data);
+    } catch (err: any) {
+      setModeError(err?.message || "Failed to analyze code.");
+    } finally {
+      setModeLoading(false);
+    }
+  };
 
   const COLLAPSED_CONSOLE_HEIGHT = 48;
 
@@ -353,8 +420,117 @@ export function CodeWorkspace({
                 }}
               />
             </div>
+
+            {executionResult && executionResult.exitCode === 0 && (
+              <div className="border-t border-border bg-card/90 px-3 py-2 flex flex-wrap items-center justify-between gap-2 flex-shrink-0" data-testid="post-pass-ai-modes">
+                <span className="text-xs text-emerald-400 font-medium">
+                  ✓ Code passed! Level up your solution:
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs gap-1.5 border-amber-500/40 text-amber-300 hover:bg-amber-500/10"
+                    onClick={() => void runCodeMode("roast")}
+                    data-testid="button-roast-code"
+                  >
+                    <Flame className="w-3.5 h-3.5" />
+                    Roast My Code
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs gap-1.5 border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/10"
+                    onClick={() => void runCodeMode("optimize")}
+                    data-testid="button-optimize-code"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    Beat the Optimal
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
+
+        <Dialog open={modeModal !== null} onOpenChange={(open) => !open && setModeModal(null)}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                {modeModal === "roast" ? (
+                  <>
+                    <Flame className="w-5 h-5 text-amber-400" />
+                    Roast My Code
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-5 h-5 text-cyan-400" />
+                    Beat the Optimal
+                  </>
+                )}
+              </DialogTitle>
+              <DialogDescription>
+                {modeModal === "roast"
+                  ? "Honest, witty critique of naming, redundancy, and edge cases."
+                  : "Compare your current complexity against the optimal target."}
+              </DialogDescription>
+            </DialogHeader>
+            {modeLoading ? (
+              <div className="flex items-center justify-center py-8 gap-2 text-sm text-muted-foreground">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Analyzing your {language} code...
+              </div>
+            ) : modeError ? (
+              <p className="text-sm text-destructive">{modeError}</p>
+            ) : modeModal === "roast" && roastData ? (
+              <div className="space-y-4 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs uppercase text-muted-foreground font-semibold">Code Review Score</span>
+                  <Badge variant="secondary" className="bg-amber-500/15 text-amber-300 border-amber-500/30">
+                    {roastData.score}/10
+                  </Badge>
+                </div>
+                <p className="p-3 rounded-lg bg-muted/50 border border-border leading-relaxed">{roastData.roast}</p>
+                {roastData.burns.length > 0 && (
+                  <ul className="space-y-1.5 text-xs text-muted-foreground list-disc pl-5">
+                    {roastData.burns.map((burn, i) => (
+                      <li key={i}>{burn}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : modeModal === "optimize" && optimizeData ? (
+              <div className="space-y-4 text-sm">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="p-3 rounded-lg bg-muted/40 border border-border space-y-1">
+                    <p className="text-[10px] uppercase text-muted-foreground font-semibold">Your Solution</p>
+                    <div className="flex gap-1.5 flex-wrap">
+                      <Badge variant="outline">Time: {optimizeData.currentTime}</Badge>
+                      <Badge variant="outline">Space: {optimizeData.currentSpace}</Badge>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-1">
+                    <p className="text-[10px] uppercase text-emerald-400 font-semibold">Optimal Target</p>
+                    <div className="flex gap-1.5 flex-wrap">
+                      <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/30">Time: {optimizeData.optimalTime}</Badge>
+                      <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-500/30">Space: {optimizeData.optimalSpace}</Badge>
+                    </div>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-muted-foreground uppercase">Bottleneck</p>
+                  <p className="text-xs leading-relaxed">{optimizeData.bottleneck}</p>
+                </div>
+                <div className="p-3 rounded-lg bg-cyan-500/10 border border-cyan-500/30 space-y-1">
+                  <p className="text-xs font-semibold text-cyan-300 uppercase">Challenge</p>
+                  <p className="text-xs leading-relaxed">{optimizeData.challengePrompt}</p>
+                </div>
+              </div>
+            ) : null}
+          </DialogContent>
+        </Dialog>
 
         {/* Overlay on narrow screens; keep analysis state when returning to the editor. */}
         <aside

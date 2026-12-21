@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { useAuth } from "@/hooks/use-auth";
+import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Progress } from "@/components/ui/progress";
-import { Loader2, BarChart3, Lightbulb, Tags, AlertTriangle, Bot, Cpu, Copy, Check, Eye } from "lucide-react";
+import { Loader2, BarChart3, Lightbulb, Tags, AlertTriangle, Bot, Cpu, Copy, Check, Eye, BookmarkPlus } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   isWebGpuSupported,
@@ -52,12 +54,53 @@ function toSafeStringList(value: unknown): string[] {
     .filter((item) => item.length > 0);
 }
 
+interface PersistedAiPanelState {
+  debugResult?: DebugResult | null;
+  complexityResult?: ComplexityResult | null;
+  conceptResult?: ConceptResult | null;
+  useBrowserAi?: boolean;
+}
+
+function readPersistedAiPanel(key: string): PersistedAiPanelState {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
-  const [debugResult, setDebugResult] = useState<DebugResult | null>(null);
-  const [complexityResult, setComplexityResult] = useState<ComplexityResult | null>(null);
-  const [conceptResult, setConceptResult] = useState<ConceptResult | null>(null);
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const panelStorageKey = `codementor:ai-panel:v1:${user?.id || "anon"}`;
+
+  const [debugResult, setDebugResult] = useState<DebugResult | null>(
+    () => readPersistedAiPanel(panelStorageKey).debugResult ?? null
+  );
+  const [complexityResult, setComplexityResult] = useState<ComplexityResult | null>(
+    () => readPersistedAiPanel(panelStorageKey).complexityResult ?? null
+  );
+  const [conceptResult, setConceptResult] = useState<ConceptResult | null>(
+    () => readPersistedAiPanel(panelStorageKey).conceptResult ?? null
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [useBrowserAi, setUseBrowserAi] = useState(false);
+  const [useBrowserAi, setUseBrowserAi] = useState(
+    () => Boolean(readPersistedAiPanel(panelStorageKey).useBrowserAi)
+  );
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        panelStorageKey,
+        JSON.stringify({ debugResult, complexityResult, conceptResult, useBrowserAi })
+      );
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }, [panelStorageKey, debugResult, complexityResult, conceptResult, useBrowserAi]);
   const [isBrowserPreparing, setIsBrowserPreparing] = useState(false);
   const [browserProgress, setBrowserProgress] = useState<{ progress: number; text: string } | null>(null);
   const [webGpuAdapterReady, setWebGpuAdapterReady] = useState<boolean>(isWebGpuSupported());
@@ -273,6 +316,61 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
 
   const safeConcepts = conceptResult ? toSafeStringList(conceptResult.concepts) : [];
   const safeRecommendations = conceptResult ? toSafeStringList(conceptResult.recommendations) : [];
+
+  const [savedToVault, setSavedToVault] = useState(false);
+  const [vaultError, setVaultError] = useState<string | null>(null);
+  const saveVaultMutation = useMutation({
+    mutationFn: async () => {
+      setVaultError(null);
+      const origLines = code.split(/\r?\n/);
+      const fixLines = safeDebugCorrectedCode.split(/\r?\n/);
+      let brokenLine = origLines.find((l) => l.trim().length > 0)?.trim() || "";
+      let fixLine = fixLines.find((l) => l.trim().length > 0)?.trim() || "";
+      for (let i = 0; i < Math.max(origLines.length, fixLines.length); i++) {
+        const a = (origLines[i] ?? "").trim();
+        const b = (fixLines[i] ?? "").trim();
+        if (a !== b && (a || b)) {
+          brokenLine = a || "(missing line)";
+          fixLine = b || "(remove line)";
+          break;
+        }
+      }
+
+      const payload = {
+        language: (language || "text").trim().slice(0, 40) || "text",
+        brokenLine: (brokenLine || code.trim() || "(no code line)").slice(0, 1900),
+        rootCause: (safeDebugExplanation.trim() || safeDebugSuggestions[0] || "Review debug notes").slice(0, 3900),
+        fixLine: (fixLine || safeDebugCorrectedCode.trim() || safeDebugSuggestions[0] || "(review explanation)").slice(0, 1900),
+        topicTag: (safeConcepts[0] || "debugging").trim().slice(0, 60) || "debugging",
+      };
+
+      const res = await apiRequest("POST", "/api/mistake-vault", payload);
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error("Mistake Vault API unavailable — please restart the server (npm run dev).");
+      }
+      return await res.json();
+    },
+    onSuccess: () => {
+      setSavedToVault(true);
+      setVaultError(null);
+      void queryClient.invalidateQueries({ queryKey: ["/api/mistake-vault"] });
+      toast({
+        title: "Saved to Mistake Vault",
+        description: "Flashcard added. Open Mistake Vault anytime to quiz yourself.",
+      });
+      setTimeout(() => setSavedToVault(false), 3000);
+    },
+    onError: (err: any) => {
+      const message = err?.message || "Failed to save flashcard to Mistake Vault.";
+      setVaultError(message);
+      toast({
+        title: "Could not save to Mistake Vault",
+        description: message,
+        variant: "destructive",
+      });
+    },
+  });
 
   return (
     <div className="w-full bg-card/50 p-4 xl:p-6 space-y-6 break-words">
@@ -493,12 +591,37 @@ export function AIAnalysisPanel({ code, language }: AIAnalysisPanelProps) {
       {debugResult && (
         <Card className="ai-feedback-card floating-card animate-scale-in">
           <CardHeader className="pb-3">
-            <CardTitle className="flex items-center space-x-2 text-sm">
-              <AlertTriangle className="w-4 h-4 text-amber-400" />
-              <span>Debug Analysis</span>
-            </CardTitle>
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="flex items-center space-x-2 text-sm">
+                <AlertTriangle className="w-4 h-4 text-amber-400" />
+                <span>Debug Analysis</span>
+              </CardTitle>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-[11px] gap-1"
+                disabled={saveVaultMutation.isPending}
+                onClick={() => saveVaultMutation.mutate()}
+                data-testid="button-save-mistake-vault"
+              >
+                {saveVaultMutation.isPending ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : savedToVault ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <BookmarkPlus className="w-3 h-3" />
+                )}
+                <span>{savedToVault ? "Saved!" : "Save to Mistake Vault"}</span>
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="space-y-3">
+            {vaultError && (
+              <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive" data-testid="text-vault-save-error">
+                {vaultError}
+              </div>
+            )}
             <div className="bg-muted/50 rounded-md p-3">
               <p className="text-xs text-muted-foreground" data-testid="text-debug-explanation">
                 {safeDebugExplanation}
